@@ -1,0 +1,8 @@
+{
+  "name": "In.xS - Premium Social",
+  "description": "High-performance social network featuring 5D interface, glassmorphism, and Gemini-powered creative tools.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
