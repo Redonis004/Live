@@ -1,4 +1,3 @@
-
 import { Component, output, signal, computed, ChangeDetectionStrategy, ElementRef, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -119,8 +118,8 @@ export class AgeVerificationComponent {
 
   @ViewChild('dialContainer') dialContainer!: ElementRef<HTMLElement>;
 
-  nebulaTransform = computed(() => `translate3d(${this.mouseX() * 0.08}px, ${this.mouseY() * 0.08}px, 0) rotate(${this.mouseX() * 0.1}deg)`);
-  orb1Transform = computed(() => `translate3d(${this.mouseX() * 0.05}px, ${this.mouseY() * 0.05}px, 0) scale(1.1)`);
+  nebulaTransform = computed(() => 'translate3d(' + (this.mouseX() * 0.08) + 'px, ' + (this.mouseY() * 0.08) + 'px, 0) rotate(' + (this.mouseX() * 0.1) + 'deg)');
+  orb1Transform = computed(() => 'translate3d(' + (this.mouseX() * 0.05) + 'px, ' + (this.mouseY() * 0.05) + 'px, 0) scale(1.1)');
 
   onMouseMove(e: MouseEvent) {
     this.mouseX.set((e.clientX / window.innerWidth - 0.5) * 100);
@@ -155,7 +154,7 @@ export class AgeVerificationComponent {
 
   getAgeColor(age: number): string {
     const hue = ((age - 18) / (100 - 18)) * 300;
-    return `hsl(${hue}, 100%, 65%)`;
+    return 'hsl(' + hue + ', 100%, 65%)';
   }
 
   startVerifying() {

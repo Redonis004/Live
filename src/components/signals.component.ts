@@ -1,704 +1,843 @@
-
-import { Component, signal, inject, OnInit, computed, ElementRef, ViewChild, OnDestroy } from '@angular/core';
+import { Component, signal, inject, OnInit, AfterViewInit, OnDestroy, ViewChild, ElementRef, ChangeDetectorRef, computed, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { AiService } from '../services/ai.service';
+import { WarpBubbleDirective } from '../directives/warp-bubble.directive';
+import { AudioService } from '../services/audio.service';
 
-type ChatSubTab = 'dms' | 'rooms' | 'pings';
-type PingType = 'oink' | 'like' | 'smile' | 'tip';
+declare var particlesJS: any;
+declare var Peer: any;
 
-interface ChatMessage {
-  id: number;
-  sender: string;
-  text: string;
-  isMe: boolean;
-  time: string;
-  unread?: boolean;
-}
-
-interface RoomMetadata {
-  id: string;
-  lastMessageAt: number;
-  unreadCount: number;
-}
-
-interface LiveUser {
-  id: string;
-  userName: string;
-  avatar: string;
-  isMe: boolean;
-  stream?: MediaStream;
-}
-
-interface SocialPing {
-  id: number;
-  userName: string;
-  type: PingType;
-  time: string;
-  read: boolean;
-  amount?: number;
-}
+// Interfaces
+type ChatSubTab = 'dms' | 'rooms';
+interface ChatUser { id: string; name: string; peerId?: string; avatarUrl?: string; }
+interface ChatMessage { text?: string; isUser: boolean; imageUrl?: string; location?: { lat: number; lng: number; address: string }; }
+interface ChatRoom { id: string; name: string; members: number; topic: string; imageUrl: string; }
+interface LiveStream { id: string; name: string; viewers: number; peerId: string; }
 
 @Component({
   selector: 'app-signals',
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, WarpBubbleDirective],
   template: `
-    <div class="flex flex-col h-[calc(100vh-12rem)] w-full overflow-hidden">
-      
-      <!-- Primary Header & Sub-Tabs -->
-      <div class="flex-none p-4 pb-0 flex items-center gap-3">
-        <div class="flex-1 flex p-1 bg-white/5 backdrop-blur-2xl rounded-[2rem] border border-white/10 shadow-2xl">
-          @for (tab of tabs; track tab.id) {
-            <button 
-              (click)="setActiveTab(tab.id)"
-              class="flex-1 py-3 px-4 rounded-[1.5rem] text-[9px] font-black uppercase tracking-[0.2em] transition-all duration-500 relative group overflow-hidden"
-              [class.text-white]="activeSubTab() === tab.id"
-              [class.text-gray-500]="activeSubTab() !== tab.id"
-            >
-              @if (activeSubTab() === tab.id) {
-                <div class="absolute inset-0 bg-gradient-to-r from-[var(--vivid-emerald)] via-[var(--accent)] to-[var(--secondary)] animate-fade-in"></div>
-              }
-              <span class="relative z-10">{{ tab.label }}</span>
-            </button>
-          }
+    <div id="particles-js" class="fixed inset-0 z-[-1]"></div>
+
+    <!-- AR Overlay -->
+    @if (isJoiningLive() || isLive()) {
+      <div class="ar-overlay">
+        <video #remoteVideo autoplay playsinline class="remote-video"></video>
+        <video #localVideo autoplay muted playsinline class="local-video-preview"></video>
+        <div class="ar-controls">
+           <h3 class="font-black text-white italic uppercase tracking-widest text-lg">Live Stream</h3>
+           <button (click)="closeLiveView()">End Stream</button>
         </div>
-        
-        <!-- Contextual Settings Toggle -->
-        <button (click)="isSettingsOpen.set(true)" 
-                class="w-12 h-12 bg-white/5 border border-white/10 rounded-full flex items-center justify-center text-gray-500 hover:text-white transition-all active:scale-90 shadow-xl shrink-0 group">
-           <svg class="w-5 h-5 group-hover:rotate-90 transition-transform duration-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-             <path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" stroke-width="2.5"></path>
-             <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" stroke-width="2.5"></path>
-           </svg>
-        </button>
       </div>
-
-      <!-- Settings Overlay Modal -->
-      @if (isSettingsOpen()) {
-        <div class="fixed inset-0 z-[1000] flex items-end justify-center">
-          <div class="absolute inset-0 bg-black/95 backdrop-blur-3xl animate-fade-in" (click)="isSettingsOpen.set(false)"></div>
-          <div class="w-full max-w-xl glass border-t border-white/20 rounded-t-[4rem] p-10 relative z-10 shadow-[0_50px_150px_rgba(0,0,0,1)] animate-settings-slide">
-             <div class="flex justify-between items-center mb-10">
+    }
+    
+    <!-- Live Members Modal -->
+    @if (isLiveModalOpen()) {
+      <div class="fixed inset-0 z-[1001] flex items-center justify-center p-4 animate-fade-in">
+        <div class="absolute inset-0 bg-black/80 backdrop-blur-md" (click)="isLiveModalOpen.set(false)"></div>
+        <div class="glass w-full max-w-2xl rounded-3xl p-8 relative z-10 animate-modal-zoom">
+          <h3 class="text-2xl font-black italic uppercase text-white tracking-tighter mb-6">
+            Live in {{ activeChatRoom()?.name }}
+          </h3>
+          <div class="space-y-4 max-h-64 overflow-y-auto no-scrollbar pr-2">
+            @for(stream of liveMembersInRoom(); track stream.id) {
+              <div class="p-4 bg-white/5 border border-white/10 rounded-2xl flex items-center justify-between">
                 <div>
-                   <h3 class="text-3xl font-black italic uppercase tracking-tighter text-white">{{ activeSubTab() }} Neural Protocols</h3>
-                   <p class="text-[9px] font-black text-gray-500 uppercase tracking-[0.4em] mt-1">Refine Channel Management</p>
+                  <p class="font-bold text-white">{{ stream.name }}'s Stream</p>
+                  <p class="text-xs text-white/50">👥 {{ stream.viewers }} watching</p>
                 </div>
-                <button (click)="isSettingsOpen.set(false)" class="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center border border-white/10 hover:bg-white/10 transition-all">
-                   <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" stroke-width="3" stroke-linecap="round"></path></svg>
-                </button>
-             </div>
-             
-             <div class="space-y-8 max-h-[60vh] overflow-y-auto no-scrollbar pb-10">
-                @switch (activeSubTab()) {
-                  @case ('dms') {
-                    <div class="space-y-6">
-                       <div class="flex items-center justify-between p-6 bg-white/5 rounded-3xl border border-white/10 group transition-all hover:bg-white/10">
-                          <div>
-                             <h5 class="text-[11px] font-black text-white uppercase tracking-widest italic">Neural Stealth Mode</h5>
-                             <p class="text-[9px] text-gray-500 mt-1 uppercase">Hides your online presence from DMs</p>
-                          </div>
-                          <button (click)="dmStealth.set(!dmStealth())" class="w-14 h-7 rounded-full relative transition-all shadow-inner" [class.bg-[var(--primary)]]="dmStealth()" [class.bg-white/10]="!dmStealth()">
-                             <div class="absolute top-1 w-5 h-5 rounded-full bg-white transition-all shadow-xl" [class.left-8]="dmStealth()" [class.left-1]="!dmStealth()"></div>
-                          </button>
-                       </div>
-                    </div>
-                  }
-                  @case ('rooms') {
-                    <div class="space-y-6">
-                       <div class="flex items-center justify-between p-6 bg-white/5 rounded-3xl border border-white/10 group transition-all hover:bg-white/10">
-                          <div>
-                             <h5 class="text-[11px] font-black text-white uppercase tracking-widest italic">Public Discovery</h5>
-                             <p class="text-[9px] text-gray-500 mt-1 uppercase">Allow others to see your active rooms</p>
-                          </div>
-                          <button (click)="roomsDiscovery.set(!roomsDiscovery())" class="w-14 h-7 rounded-full relative transition-all shadow-inner" [class.bg-[var(--vivid-emerald)]]="roomsDiscovery()" [class.bg-white/10]="!roomsDiscovery()">
-                             <div class="absolute top-1 w-5 h-5 rounded-full bg-white transition-all shadow-xl" [class.left-8]="roomsDiscovery()" [class.left-1]="!roomsDiscovery()"></div>
-                          </button>
-                       </div>
-                    </div>
-                  }
-                  @case ('pings') {
-                    <div class="space-y-6">
-                       <div class="flex items-center justify-between p-6 bg-white/5 rounded-3xl border border-white/10">
-                          <div>
-                             <h5 class="text-[11px] font-black text-white uppercase tracking-widest italic">Filter Protocol</h5>
-                             <p class="text-[9px] text-gray-500 mt-1 uppercase">{{ pingsFilter() === 'all' ? 'Showing All Interactions' : 'Oinks Only' }}</p>
-                          </div>
-                          <div class="flex p-1 bg-black/40 rounded-xl">
-                             <button (click)="pingsFilter.set('all')" class="px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all" [class.bg-white/10]="pingsFilter() === 'all'">All</button>
-                             <button (click)="pingsFilter.set('oinks')" class="px-3 py-1.5 rounded-lg text-[8px] font-black uppercase tracking-widest transition-all" [class.bg-white/10]="pingsFilter() === 'oinks'">Oinks</button>
-                          </div>
-                       </div>
-                       <button (click)="clearPings()" class="w-full py-5 border border-white/10 bg-white/5 rounded-3xl text-gray-500 text-[10px] font-black uppercase tracking-[0.4em] hover:text-white transition-all">Clear Social Ledger</button>
-                    </div>
-                  }
-                }
-             </div>
-          </div>
-        </div>
-      }
-
-      <!-- Directory vs Chat View Logic -->
-      <div class="flex-1 overflow-hidden relative">
-        
-        <!-- View 1: Conversations / Pings Directory -->
-        @if (!currentActiveRoom()) {
-          <div class="h-full overflow-y-auto no-scrollbar p-5 space-y-4 animate-fade-in pb-20">
-            
-            <!-- Room/DM Header Summary (For DMs) -->
-            @if (activeSubTab() === 'dms') {
-              <div class="p-6 bg-gradient-to-br from-[var(--primary)]/10 via-black/40 to-transparent border border-white/10 rounded-[2.5rem] mb-6 shadow-2xl flex items-center justify-between">
-                <div>
-                  <h3 class="text-[10px] font-black uppercase tracking-[0.5em] text-[var(--primary)] italic mb-1">Direct Signal Inbox</h3>
-                  <p class="text-white text-xl font-black italic uppercase tracking-tighter">Inflow Terminal</p>
-                </div>
-                <div class="flex items-center gap-4">
-                  <div class="text-right">
-                    <p class="text-[8px] font-black text-gray-600 uppercase tracking-widest">Unread Total</p>
-                    <p class="text-2xl font-black italic text-white">{{ totalDMUnread() }}</p>
-                  </div>
-                  <div class="w-12 h-12 rounded-full bg-[var(--primary)] flex items-center justify-center shadow-[0_0_20px_var(--primary)] animate-pulse border border-white/20">
-                    <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" stroke-width="2.5"></path></svg>
-                  </div>
-                </div>
+                <button (click)="joinLive(stream)" class="live-btn">Join</button>
+              </div>
+            } @empty {
+              <div class="text-center py-8 text-white/30">
+                <p class="font-bold">No one is live right now.</p>
               </div>
             }
+          </div>
+          <button (click)="initiateMyStream()" class="w-full mt-6 py-4 bg-[var(--neon-pink)] rounded-2xl font-bold uppercase tracking-widest">
+            Start Your Own Stream
+          </button>
+        </div>
+      </div>
+    }
 
-            <!-- Room/DM List -->
-            @if (activeSubTab() === 'rooms' || activeSubTab() === 'dms') {
-              <div class="space-y-4">
-                @for (room of filteredRooms(); track room) {
-                  <div class="relative group">
-                    <button (click)="openRoom(room)" 
-                            class="w-full p-6 glass border border-white/10 rounded-[2.5rem] flex items-center justify-between transition-all active:scale-95 shadow-xl hover:border-[var(--accent)]/50">
-                      <div class="flex items-center gap-5 min-w-0">
-                        <div class="w-16 h-16 bg-white/5 border border-white/10 rounded-2xl flex items-center justify-center overflow-hidden shadow-inner group-hover:scale-110 transition-transform shrink-0">
-                          @if (room.startsWith('@')) {
-                            <div class="w-full h-full flex items-center justify-center text-2xl">👤</div>
-                          } @else {
-                            <img [src]="getRoomAvatar(room)" class="w-full h-full object-cover">
-                          }
-                        </div>
-                        <div class="text-left min-w-0 overflow-hidden">
-                          <h4 class="text-[14px] font-black uppercase italic tracking-tighter text-white truncate">{{ room }}</h4>
-                          <p class="text-[10px] text-gray-500 font-bold truncate mt-1">
-                            {{ getSnippet(room) }}
-                          </p>
-                        </div>
-                      </div>
-                      
-                      <div class="flex flex-col items-end gap-2 shrink-0">
-                        <span class="text-[8px] font-black text-gray-700 uppercase">{{ getRecency(room) }}</span>
-                        @if (getUnreadCount(room); as count) {
-                          <div class="px-2.5 py-1 bg-[var(--primary)] text-white text-[9px] font-black rounded-full shadow-[0_0_15px_var(--primary)] animate-pulse">
-                            {{ count }}
-                          </div>
-                        }
-                      </div>
+    <div class="container mx-auto p-5 flex flex-col text-white">
+        <!-- Header -->
+        <header class="flex justify-between items-center border-b border-[var(--accent)] pb-4 flex-none">
+            <h1 class="text-3xl font-black bg-gradient-to-r from-[var(--neon-pink)] to-[var(--accent)] bg-clip-text text-transparent">PULSE</h1>
+            <div class="sub-tabs flex-1 flex justify-center gap-2">
+                @for (tab of tabs; track tab.id) {
+                    <button (click)="activeSubTab.set(tab.id)"
+                            [class.active]="activeSubTab() === tab.id">
+                        {{ tab.label }}
                     </button>
-
-                    <!-- Interaction Matrix Overlay (Context Menu on Hover) -->
-                    <div class="absolute -right-2 top-1/2 -translate-y-1/2 flex flex-col gap-2 translate-x-4 opacity-0 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-500 z-10 pointer-events-none group-hover:pointer-events-auto">
-                        <button (click)="openRoom(room)" class="w-10 h-10 bg-[var(--accent)] rounded-full border border-white/20 flex items-center justify-center shadow-xl active:scale-75 text-black">
-                           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" stroke-width="3"></path></svg>
-                        </button>
-                        <button (click)="oinkAction(room)" class="w-10 h-10 bg-[var(--vivid-gold)] rounded-full border border-white/20 flex items-center justify-center shadow-xl active:scale-75 text-black">
-                           <span class="text-lg">🐷</span>
-                        </button>
-                    </div>
-                  </div>
                 }
-              </div>
-            }
+            </div>
+             <div class="status-bar">
+                <button (click)="toggleHapticMode()">🔊 Haptic: {{ hapticModeOn() ? 'ON' : 'OFF' }}</button>
+                <button (click)="toggleAmbientSound()">🎵 Ambient: {{ ambientAudioOn() ? 'ON' : 'OFF' }}</button>
+            </div>
+        </header>
 
-            <!-- Pings Ledger (Oinks, Likes, Smiles, Tips) -->
-            @if (activeSubTab() === 'pings') {
-               <div class="space-y-6 pb-24">
-                 <div class="p-6 bg-white/5 border border-white/10 rounded-[2.5rem] flex items-center justify-between shadow-2xl overflow-hidden relative">
-                    <div class="absolute inset-0 bg-gradient-to-r from-[var(--vivid-gold)]/5 to-transparent"></div>
-                    <div>
-                       <h3 class="text-[9px] font-black uppercase tracking-[0.4em] text-[var(--vivid-gold)] italic mb-1">Social Pulse Registry</h3>
-                       <p class="text-white text-xl font-black italic uppercase tracking-tighter">Engagement Ledger</p>
+        <!-- Main Content -->
+        <main class="flex-1 flex flex-col gap-5 mt-5">
+            <div class="flex-1 flex flex-col gap-5">
+                <!-- HORIZONTAL LIST -->
+                <div class="list-container flex-none glass p-4 rounded-2xl animate-fade-in">
+                    <h3 class="font-bold mb-4 uppercase tracking-widest text-sm text-white/40">
+                        {{ activeSubTab() === 'dms' ? 'Direct Messages' : 'Bareback Chat Rooms' }}
+                    </h3>
+                    <div class="flex gap-4 pt-2 overflow-x-auto no-scrollbar pb-2">
+                        @if (activeSubTab() === 'dms') {
+                            @for (dm of filteredDms(); track dm.id) {
+                                <div class="contact-tile-v2 group" [class.active]="activeChatUser()?.id === dm.id" (click)="openChat(dm)">
+                                    <img [src]="dm.avatarUrl" alt="User avatar" class="w-16 h-16 rounded-full border-2 border-white/10 group-hover:border-[var(--electric-blue)] transition-all object-cover">
+                                    <span class="tile-content-v2">{{ dm.name }}</span>
+                                </div>
+                            }
+                        } @else {
+                            @for(room of filteredRooms(); track room.id) {
+                                <div class="contact-tile-v2 group" [class.active]="activeChatRoom()?.id === room.id" (click)="enterRoom(room)">
+                                     <img [src]="room.imageUrl" alt="Room image" class="w-16 h-16 rounded-2xl border-2 border-white/10 group-hover:border-[var(--electric-blue)] transition-all object-cover">
+                                     <span class="tile-content-v2">{{ room.name }}</span>
+                                </div>
+                            }
+                        }
                     </div>
-                    <div class="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center border border-white/10">
-                       <span class="text-2xl animate-pulse">🔥</span>
-                    </div>
-                 </div>
+                </div>
 
-                 <div class="grid grid-cols-1 gap-4">
-                    @for (ping of filteredPings(); track ping.id) {
-                      <div class="relative group">
-                        <div class="p-6 glass border rounded-[3rem] flex items-center justify-between transition-all duration-500 hover:bg-white/5 shadow-xl"
-                             [class.border-white/10]="ping.read"
-                             [class.border-[var(--accent)]/30]="!ping.read">
-                           
-                           <div class="flex items-center gap-5">
-                              <!-- Ping Icon Visual -->
-                              <div class="w-16 h-16 rounded-[1.8rem] flex items-center justify-center text-3xl shadow-inner relative group-hover:scale-105 transition-transform overflow-hidden"
-                                   [style.backgroundColor]="getPingColor(ping.type) + '11'"
-                                   [style.border]="'1px solid ' + getPingColor(ping.type) + '22'">
-                                 <div class="absolute inset-0 opacity-10 animate-pulse" [style.backgroundColor]="getPingColor(ping.type)"></div>
-                                 <span class="relative z-10">{{ getPingIcon(ping.type) }}</span>
-                                 @if (!ping.read) {
-                                   <div class="absolute top-1 right-1 w-2 h-2 rounded-full bg-[var(--accent)] animate-ping"></div>
-                                 }
-                              </div>
-                              
-                              <div class="text-left">
-                                 <h4 class="text-[13px] font-black uppercase italic tracking-tighter text-white">{{ ping.userName }}</h4>
-                                 <p class="text-[9px] font-black text-gray-500 uppercase tracking-widest mt-1">
-                                    {{ getPingDescription(ping) }}
-                                 </p>
-                                 <p class="text-[7px] font-bold text-gray-700 mt-1 mono">{{ ping.time }} // SYNCHRONIZED</p>
-                              </div>
-                           </div>
-
-                           <!-- Managed Actions Toolbar -->
-                           <div class="flex items-center gap-2">
-                              <button (click)="replyToPing(ping)" class="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center group/btn hover:bg-[var(--accent)] transition-all active:scale-75 shadow-lg">
-                                 <svg class="w-4 h-4 text-gray-400 group-hover/btn:text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>
-                              </button>
-                              <button (click)="oinkBack(ping)" class="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center group/btn hover:bg-[var(--vivid-gold)] transition-all active:scale-75 shadow-lg">
-                                 <span class="text-lg group-hover/btn:scale-125 transition-transform">🐷</span>
-                              </button>
-                              <button (click)="ignorePing(ping.id)" class="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center group/btn hover:bg-red-500 transition-all active:scale-75 shadow-lg">
-                                 <svg class="w-4 h-4 text-gray-400 group-hover/btn:text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" stroke-width="3" stroke-linecap="round"></path></svg>
-                              </button>
-                           </div>
-                        </div>
-
-                        <!-- Hover Reveal Utility Bar -->
-                        <div class="absolute -bottom-2 right-12 translate-y-4 opacity-0 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-500 z-50">
-                           <div class="flex p-1.5 bg-black/80 backdrop-blur-2xl border border-white/10 rounded-2xl shadow-2xl gap-2">
-                              <button (click)="tipPing(ping)" class="px-3 py-1.5 rounded-xl bg-[var(--vivid-gold)] text-black text-[8px] font-black uppercase tracking-widest active:scale-90">Tip LUX</button>
-                              <button (click)="linkBuddyPing(ping)" class="px-3 py-1.5 rounded-xl bg-[var(--vivid-emerald)] text-black text-[8px] font-black uppercase tracking-widest active:scale-90">Link Node</button>
-                           </div>
-                        </div>
-                      </div>
-                    } @empty {
-                      <div class="py-24 flex flex-col items-center justify-center opacity-30 text-center animate-fade-in">
-                         <div class="w-20 h-20 rounded-full border border-dashed border-white/20 flex items-center justify-center mb-6">
-                            <span class="text-3xl grayscale">📭</span>
-                         </div>
-                         <p class="text-[10px] font-black uppercase tracking-[0.5em] italic">Spectrum Null</p>
-                         <p class="text-[8px] font-bold text-gray-700 uppercase tracking-widest mt-2">No active engagement signals in ledger.</p>
-                      </div>
+                <!-- CHAT AREA -->
+                <div class="chat-area flex flex-col animate-fade-in flex-1">
+                    @if (activeSubTab() === 'dms') {
+                        @if(activeChatUser()) {
+                            <div class="chat-header">
+                                <span class="text-lg font-black text-white italic uppercase tracking-tighter">{{ activeChatUser()?.name }} 🔥</span>
+                            </div>
+                            <div #chatMessagesContainer id="chat-messages" class="flex-1 no-scrollbar">
+                                @for(msg of activeChatMessages(); track $index) {
+                                    <div class="message" [class.user]="msg.isUser" [class.peer]="!msg.isUser" [class.image-message]="!!msg.imageUrl">
+                                        @if(msg.imageUrl) {
+                                            <img [src]="msg.imageUrl" alt="Generated image" class="generated-image">
+                                        } @else if(msg.location) {
+                                            <div class="space-y-4">
+                                              <div class="p-4 bg-black/30 rounded-2xl border border-white/10 text-center">
+                                                <p class="text-2xl mb-2">📍</p>
+                                                <p class="text-xs font-bold uppercase tracking-widest text-white/80">Location Shared</p>
+                                                <p class="text-[9px] font-mono text-white/40 truncate">{{msg.location.address}}</p>
+                                              </div>
+                                              <div class="flex gap-2">
+                                                <a [href]="generateUberLinkForDropoff(msg.location)" target="_blank" rel="noopener" class="flex-1 text-center px-4 py-3 bg-black text-white rounded-full text-[9px] font-black uppercase tracking-widest italic border border-white/20">Ride (Uber)</a>
+                                                <a [href]="generateLyftLinkForDropoff(msg.location)" target="_blank" rel="noopener" class="flex-1 text-center px-4 py-3 bg-[#ff00bf] text-white rounded-full text-[9px] font-black uppercase tracking-widest italic border border-white/20">Ride (Lyft)</a>
+                                              </div>
+                                            </div>
+                                        } @else {
+                                            <p>{{ msg.text }}</p>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                            <div class="input-area relative">
+                                @if(isAiOptionsOpen()) {
+                                <div class="absolute bottom-full left-0 right-0 p-2 bg-black/80 backdrop-blur-md rounded-t-xl border-t border-b border-[var(--electric-blue)]/50 animate-fade-in-up-short">
+                                    <div class="flex items-center justify-between">
+                                        <div class="flex items-center gap-2">
+                                            <button (click)="$event.stopPropagation(); aiCompose(); isAiOptionsOpen.set(false)" title="AI Compose" class="p-2 text-xl hover:bg-white/10 rounded-md">✨</button>
+                                            <button (click)="shareLocation()" title="Share Location" class="p-2 text-xl hover:bg-white/10 rounded-md">📍</button>
+                                            <button class="p-2 text-white hover:bg-white/10 rounded-md font-bold">B</button>
+                                            <button class="p-2 text-white hover:bg-white/10 rounded-md italic">I</button>
+                                        </div>
+                                        <div class="px-3 py-1 bg-[var(--neon-pink)]/20 border border-[var(--neon-pink)]/40 rounded-full">
+                                            <p class="text-[8px] font-black text-[var(--neon-pink)] tracking-widest uppercase">Grok-4 Unhinged</p>
+                                        </div>
+                                    </div>
+                                </div>
+                                }
+                                <button (click)="isAiOptionsOpen.set(!isAiOptionsOpen())" title="AI & Formatting" class="compose-btn">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-6 h-6"><path d="M9.75 3.104a.75.75 0 01.92.51l.366 1.1a.75.75 0 001.446 0l.365-1.1a.75.75 0 01.92-.51 16.033 16.033 0 012.333.683.75.75 0 01.53.916l-.83 2.5a.75.75 0 00.957.886 16.04 16.04 0 012.022-.24.75.75 0 01.745.823l-.38 1.14a.75.75 0 00.584.869 16.035 16.035 0 01.683 2.333.75.75 0 01-.917.53l-2.5-.83a.75.75 0 00-.886.957 16.038 16.038 0 01.24 2.022.75.75 0 01-.823.745l-1.14-.38a.75.75 0 00-.869.584 16.035 16.035 0 01-2.333.683.75.75 0 01-.92-.51l-.365-1.1a.75.75 0 00-1.446 0l-.366 1.1a.75.75 0 01-.92.51 16.033 16.033 0 01-2.333-.683.75.75 0 01-.53-.916l.83-2.5a.75.75 0 00-.957-.886 16.04 16.04 0 01-2.022.24.75.75 0 01-.745-.823l.38-1.14a.75.75 0 00-.584-.869 16.035 16.035 0 01-.683-2.333.75.75 0 01.917-.53l2.5.83a.75.75 0 00.886-.957 16.038 16.038 0 01-.24-2.022.75.75 0 01.823-.745l1.14.38a.75.75 0 00.869-.584 16.035 16.035 0 012.333-.683zM12 15.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7z"></path></svg>
+                                </button>
+                                <input type="text" id="msg-input" placeholder="Type a message..." [(ngModel)]="newMessage" (keyup.enter)="sendMessage()" />
+                                <button (click)="sendMessage()" title="Send Message">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path></svg>
+                                </button>
+                                <button (click)="initiateMyStream()" class="live-btn" title="Go Live">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072M20 4a9 9 0 010 12.728M4 4a9 9 0 010 12.728m5.536-5.656a1 1 0 110 1.414 1 1 0 010-1.414z"></path></svg>
+                                </button>
+                            </div>
+                        } @else {
+                            <div class="flex items-center justify-center h-full text-center text-white/30">
+                                <p class="text-lg font-black italic uppercase">Select a conversation</p>
+                            </div>
+                        }
+                    } @else {
+                        @if(activeChatRoom()) {
+                            <div class="chat-header">
+                                <div class="text-left">
+                                    <span class="block text-lg font-black text-white italic uppercase tracking-tighter">{{ activeChatRoom()?.name }}</span>
+                                    <span class="block text-[9px] font-bold text-[var(--glowing-green)]/70 uppercase tracking-[0.2em]">{{ activeChatRoom()?.topic }}</span>
+                                </div>
+                                <button (click)="showLiveMembers()" class="join-live-btn">🟢 Join Live</button>
+                            </div>
+                            <div #chatMessagesContainer id="chat-messages" class="flex-1 no-scrollbar">
+                                @for(msg of activeRoomMessages(); track $index) {
+                                    <div class="message" [class.user]="msg.isUser" [class.peer]="!msg.isUser" [class.image-message]="!!msg.imageUrl">
+                                        @if(msg.imageUrl) {
+                                            <img [src]="msg.imageUrl" alt="Generated image" class="generated-image">
+                                        } @else {
+                                            <p>{{ msg.text }}</p>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                            <div class="input-area relative">
+                                @if(isAiOptionsOpen()) {
+                                <div class="absolute bottom-full left-0 right-0 p-2 bg-black/80 backdrop-blur-md rounded-t-xl border-t border-b border-[var(--electric-blue)]/50 animate-fade-in-up-short">
+                                    <div class="flex items-center justify-between">
+                                        <div class="flex items-center gap-2">
+                                            <button (click)="$event.stopPropagation(); aiComposeRoom(); isAiOptionsOpen.set(false)" title="AI Compose" class="p-2 text-xl hover:bg-white/10 rounded-md">✨</button>
+                                            <button class="p-2 text-xl hover:bg-white/10 rounded-md">😀</button>
+                                            <button class="p-2 text-white hover:bg-white/10 rounded-md font-bold">B</button>
+                                            <button class="p-2 text-white hover:bg-white/10 rounded-md italic">I</button>
+                                        </div>
+                                        <div class="px-3 py-1 bg-[var(--neon-pink)]/20 border border-[var(--neon-pink)]/40 rounded-full">
+                                            <p class="text-[8px] font-black text-[var(--neon-pink)] tracking-widest uppercase">Grok-4 Unhinged</p>
+                                        </div>
+                                    </div>
+                                </div>
+                                }
+                                <button (click)="isAiOptionsOpen.set(!isAiOptionsOpen())" title="AI & Formatting" class="compose-btn">
+                                     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-6 h-6"><path d="M9.75 3.104a.75.75 0 01.92.51l.366 1.1a.75.75 0 001.446 0l.365-1.1a.75.75 0 01.92-.51 16.033 16.033 0 012.333.683.75.75 0 01.53.916l-.83 2.5a.75.75 0 00.957.886 16.04 16.04 0 012.022-.24.75.75 0 01.745.823l-.38 1.14a.75.75 0 00.584.869 16.035 16.035 0 01.683 2.333.75.75 0 01-.917.53l-2.5-.83a.75.75 0 00-.886.957 16.038 16.038 0 01.24 2.022.75.75 0 01-.823.745l-1.14-.38a.75.75 0 00-.869.584 16.035 16.035 0 01-2.333.683.75.75 0 01-.92-.51l-.365-1.1a.75.75 0 00-1.446 0l-.366 1.1a.75.75 0 01-.92.51 16.033 16.033 0 01-2.333-.683.75.75 0 01-.53-.916l.83-2.5a.75.75 0 00-.957-.886 16.04 16.04 0 01-2.022.24.75.75 0 01-.745-.823l.38-1.14a.75.75 0 00-.584-.869 16.035 16.035 0 01-.683-2.333.75.75 0 01.917-.53l2.5.83a.75.75 0 00.886-.957 16.038 16.038 0 01-.24-2.022.75.75 0 01.823-.745l1.14.38a.75.75 0 00.869-.584 16.035 16.035 0 012.333-.683zM12 15.5a3.5 3.5 0 100-7 3.5 3.5 0 000 7z"></path></svg>
+                                </button>
+                                <input type="text" id="room-msg-input" placeholder="Type a message..." [(ngModel)]="newRoomMessage" (keyup.enter)="sendRoomMessage()" />
+                                <button (click)="sendRoomMessage()" title="Send Message">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path></svg>
+                                </button>
+                                <button (click)="showLiveMembers()" class="live-btn" title="Go Live">
+                                     <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.536 8.464a5 5 0 010 7.072M20 4a9 9 0 010 12.728M4 4a9 9 0 010 12.728m5.536-5.656a1 1 0 110 1.414 1 1 0 010-1.414z"></path></svg>
+                                </button>
+                            </div>
+                        } @else {
+                            <div class="flex items-center justify-center h-full text-center text-white/30">
+                                <p class="text-lg font-black italic uppercase">Select a room to join</p>
+                            </div>
+                        }
                     }
-                 </div>
-               </div>
-            }
-          </div>
-        }
-
-        <!-- View 2: Immersive Room Interface -->
-        @if (currentActiveRoom(); as activeRoom) {
-          <div class="h-full flex flex-col bg-[#050208] relative z-[500] animate-slide-up">
-             
-             <!-- Unified Room Header -->
-             <div class="flex-none p-5 flex items-center gap-4 bg-black/60 backdrop-blur-3xl border-b border-white/10 shadow-2xl">
-                <button (click)="closeChat()" class="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center border border-white/10 active:scale-90 transition-all">
-                   <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M15 19l-7-7 7-7" stroke-width="3"></path></svg>
-                </button>
-                <div class="flex-1 min-w-0">
-                   <h3 class="text-xl font-black italic uppercase tracking-tighter text-white truncate">{{ activeRoom }}</h3>
-                   <div class="flex items-center gap-2">
-                      <div class="w-2 h-2 rounded-full bg-[var(--accent)] animate-ping"></div>
-                      <span class="text-[8px] font-black text-[var(--accent)] uppercase tracking-widest">Spectrum Live</span>
-                   </div>
                 </div>
-                <!-- Interactive Action Matrix for Room -->
-                <div class="flex gap-2">
-                   <button (click)="pulseCheck()" class="w-10 h-10 rounded-xl bg-[var(--vivid-emerald)]/10 border border-[var(--vivid-emerald)]/30 flex items-center justify-center text-lg active:scale-75 transition-all">⚡</button>
-                   <button (click)="dropLux()" class="w-10 h-10 rounded-xl bg-[var(--vivid-gold)]/10 border border-[var(--vivid-gold)]/30 flex items-center justify-center text-[10px] font-black active:scale-75 transition-all">LX</button>
-                   <div class="w-10 h-10 rounded-xl overflow-hidden border border-white/20 shadow-xl ml-2">
-                      @if (activeRoom.startsWith('@')) {
-                        <div class="w-full h-full flex items-center justify-center text-lg bg-white/5">👤</div>
+            </div>
+            
+            <!-- AI Panel -->
+            <div class="ai-panel flex-none">
+                <h4>Grok-4 Unhinged</h4>
+                <div class="ai-controls">
+                    <select [(ngModel)]="aiStyle">
+                        @for (style of aiStyles; track style) {
+                            <option [value]="style">{{ style }}</option>
+                        }
+                    </select>
+                    <button (click)="toggleNovaVoice()">🎤 Nova Voice: {{ novaVoiceOn() ? 'ON' : 'OFF' }}</button>
+                    <button (click)="aiVoiceClone()">Clone Voice</button>
+                    <button (click)="aiGenerateImage()" [disabled]="isGeneratingImage()" class="flex items-center justify-center gap-2">
+                      @if (isGeneratingImage()) {
+                        <div class="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin"></div>
+                        <span>Synthesizing...</span>
                       } @else {
-                        <img [src]="getRoomAvatar(activeRoom)" class="w-full h-full object-cover">
+                        <span>📷 Gen Image</span>
                       }
-                   </div>
+                    </button>
                 </div>
-             </div>
-
-             <!-- THE LIVE STAGE: Designated Section for Live Users -->
-             <div class="flex-none p-5 bg-black/40 border-b border-white/5 overflow-x-auto no-scrollbar scroll-smooth flex gap-6 items-center">
-                <!-- Go Live Button -->
-                <button (click)="toggleLive()" 
-                        class="flex-none w-20 h-20 rounded-full border-2 border-dashed border-white/20 flex flex-col items-center justify-center gap-1 group relative overflow-hidden transition-all active:scale-90"
-                        [class.border-[var(--primary)]]="isUserLive()">
-                   @if (isUserLive()) {
-                      <video #localVideo autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover rounded-full rotate-180"></video>
-                      <div class="absolute inset-0 bg-[var(--primary)]/20 animate-pulse"></div>
-                   } @else {
-                      <span class="text-2xl group-hover:scale-125 transition-transform">📹</span>
-                   }
-                   <span class="text-[7px] font-black uppercase tracking-widest text-white/40 group-hover:text-white transition-colors">
-                      {{ isUserLive() ? 'LIVE' : 'GO LIVE' }}
-                   </span>
-                </button>
-
-                <!-- Peer Live Feed Directory -->
-                @for (live of activeLiveUsers(); track live.id) {
-                  <button class="flex-none flex flex-col items-center gap-2 group">
-                     <div class="w-20 h-20 rounded-full p-1 bg-gradient-to-tr from-[var(--primary)] to-[var(--accent)] relative shadow-2xl animate-neural-burst">
-                        <div class="absolute inset-0 rounded-full animate-ping bg-[var(--primary)] opacity-20"></div>
-                        <div class="w-full h-full rounded-full bg-zinc-900 border-2 border-black overflow-hidden relative">
-                           <img [src]="live.avatar" class="w-full h-full object-cover opacity-80 group-hover:scale-110 transition-transform">
-                           <div class="absolute bottom-1 left-1/2 -translate-x-1/2 px-2 py-0.5 bg-red-600 rounded-full text-[6px] font-black text-white shadow-lg italic">LIVE</div>
-                        </div>
-                     </div>
-                     <span class="text-[8px] font-black uppercase text-white/60 tracking-tighter italic">{{ live.userName }}</span>
-                  </button>
-                }
-             </div>
-
-             <!-- Message Ledger -->
-             <div class="flex-1 overflow-y-auto p-5 space-y-4 no-scrollbar scroll-smooth">
-                @for (msg of activeMessages(); track msg.id) {
-                  <div class="flex flex-col" [class.items-end]="msg.isMe">
-                    <div class="flex items-center gap-2 mb-1" [class.flex-row-reverse]="msg.isMe">
-                       <span class="text-[9px] font-black uppercase italic" 
-                             [class.text-[var(--primary)]]="!msg.isMe && msg.sender !== 'ORACLE' && msg.sender !== 'SYSTEM'"
-                             [class.text-gray-500]="msg.sender === 'SYSTEM'">{{ msg.sender }}</span>
-                       <span class="text-[8px] text-gray-600 mono">{{ msg.time }}</span>
-                    </div>
-                    <div class="max-w-[85%] p-4 rounded-[1.8rem]" 
-                         [class.rounded-tr-none]="msg.isMe"
-                         [class.rounded-tl-none]="!msg.isMe"
-                         [class.bg-[var(--primary)]]="msg.isMe" 
-                         [class.text-white]="msg.isMe" 
-                         [class.font-black]="msg.isMe"
-                         [class.bg-white/5]="!msg.isMe"
-                         [class.border]="!msg.isMe"
-                         [class.border-white/10]="!msg.isMe">
-                      <p class="text-[13px] leading-relaxed break-words">{{ msg.text }}</p>
-                    </div>
-                  </div>
-                }
-             </div>
-
-             <!-- Input Pulse -->
-             <div class="p-5 bg-black/60 backdrop-blur-3xl border-t border-white/5">
-                <div class="flex gap-3 items-center glass p-2 rounded-[2.5rem] border border-white/10 shadow-inner">
-                   <button class="w-12 h-12 flex-none flex items-center justify-center bg-white/5 border border-white/10 rounded-full text-white active:scale-90 transition-all">
-                      <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 4v16m8-8H4" stroke-width="3"></path></svg>
-                   </button>
-                   <input [(ngModel)]="currentText" 
-                          (keyup.enter)="send()"
-                          [placeholder]="inputPlaceholder()"
-                          class="flex-1 min-w-0 bg-transparent px-3 py-2 text-[13px] text-white focus:outline-none italic font-bold placeholder:text-white/20">
-                   <button (click)="send()" 
-                           [disabled]="!currentText"
-                           class="w-12 h-12 flex-none bg-[var(--primary)] text-white rounded-full flex items-center justify-center shadow-lg active:scale-90 disabled:opacity-20 transition-all">
-                      <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7" stroke-width="3"></path></svg>
-                   </button>
-                </div>
-             </div>
-          </div>
+            </div>
+        </main>
+        
+        <!-- AI Tooltip -->
+        @if (aiSuggestion() && !isLoadingAiSuggestion() && activeSubTab() === 'dms') {
+            <div id="ai-tooltip" class="ai-tooltip animate-pulse" (click)="useSuggestion()">
+                Nova suggests: "{{ aiSuggestion() }}"
+            </div>
         }
-      </div>
     </div>
   `,
   styles: [`
-    .no-scrollbar::-webkit-scrollbar { display: none; }
-    @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
-    @keyframes neuralBurst { 0% { transform: scale(0.9); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
-    .animate-slide-up { animation: slideUp 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    .animate-neural-burst { animation: neuralBurst 0.5s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes settingsSlide { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+    :host {
+      --electric-blue: #00f2ff;
+      --neon-pink: #ff00e6;
+      --glowing-green: #00ff85;
+      --fiery-orange: #ff6b00;
+    }
+    #particles-js { background-color: #050208; }
     .animate-fade-in { animation: fadeIn 0.5s ease-out forwards; }
-    .animate-settings-slide { animation: settingsSlide 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    .animate-modal-zoom { animation: modalZoom 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes modalZoom { from { opacity: 0; transform: scale(0.9); } to { opacity: 1; transform: scale(1); } }
+    @keyframes fadeInUpShort { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    .animate-fade-in-up-short { animation: fadeInUpShort 0.3s ease-out forwards; }
+
+    .status-bar button {
+        background: rgba(0, 255, 133, 0.1);
+        border: 1px solid var(--glowing-green);
+        color: var(--glowing-green);
+        padding: 6px 12px;
+        border-radius: 99px;
+        font-size: 0.7em;
+        font-weight: bold;
+        cursor: pointer;
+        margin-left: 8px;
+        transition: all 0.3s;
+    }
+    .status-bar button:hover {
+        background: var(--glowing-green);
+        color: #000;
+        box-shadow: 0 0 10px var(--glowing-green);
+    }
+
+    .sub-tabs button {
+      background: transparent;
+      border: 1px solid var(--electric-blue);
+      color: var(--electric-blue);
+      padding: 8px 16px;
+      margin-left: 8px;
+      border-radius: 99px;
+      cursor: pointer;
+      font-weight: bold;
+      transition: all 0.3s;
+    }
+    .sub-tabs button.active {
+      background: var(--electric-blue);
+      color: #000;
+      box-shadow: 0 0 15px var(--electric-blue);
+    }
+
+    .list-container, .chat-area, .ai-panel {
+      background: rgba(10, 5, 20, 0.6);
+      border-radius: 15px;
+      border: 1px solid var(--electric-blue);
+      backdrop-filter: blur(12px);
+    }
+    .list-container { padding: 1rem; }
+    
+    .chat-area {
+      padding: 0;
+      overflow: hidden;
+      height: 6in;
+    }
+
+    .contact-tile-v2 {
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 0.5rem;
+      border-radius: 1.25rem;
+      cursor: pointer;
+      transition: all 0.2s ease-in-out;
+      width: 6rem;
+      background: rgba(255,255,255,0.05);
+      border: 1px solid transparent;
+    }
+    .contact-tile-v2:hover {
+        background: rgba(255,255,255,0.1);
+        transform: translateY(-4px);
+    }
+    .contact-tile-v2.active {
+      background: var(--neon-pink);
+      border-color: var(--neon-pink);
+      box-shadow: 0 0 20px var(--neon-pink);
+      transform: scale(1.05) translateY(-4px);
+    }
+    .contact-tile-v2.active img {
+        border-color: white;
+    }
+    .tile-content-v2 {
+        font-weight: 700;
+        text-align: center;
+        font-size: 0.7rem;
+        letter-spacing: 0.05em;
+        width: 100%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: white;
+    }
+
+    .chat-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 15px 20px;
+      background: rgba(0, 255, 133, 0.1);
+      color: var(--glowing-green);
+      border-bottom: 1px solid var(--glowing-green);
+      font-weight: bold;
+      flex-shrink: 0;
+    }
+    .join-live-btn {
+      padding: 4px 12px;
+      font-size: 0.8em;
+      background: var(--glowing-green);
+      color: black;
+      border-radius: 99px;
+    }
+
+    #chat-messages {
+      overflow-y: auto;
+      background: transparent;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      padding: 20px;
+      gap: 0.75rem;
+    }
+    .message {
+      padding: 10px 16px;
+      font-size: 0.9em;
+      border-radius: 20px;
+      max-width: 80%;
+      word-wrap: break-word;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+    }
+    .message.user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, var(--electric-blue), #00b8d4);
+      color: #000;
+      border-radius: 20px 20px 5px 20px;
+    }
+    .message.peer {
+      align-self: flex-start;
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.1));
+      border-radius: 20px 20px 20px 5px;
+    }
+    .message.image-message {
+      padding: 0;
+      background: transparent;
+      box-shadow: none;
+      max-width: 320px;
+    }
+    .message.image-message .generated-image {
+      width: 100%;
+      border-radius: 1.25rem;
+      object-fit: cover;
+      border: 4px solid;
+    }
+    .message.user.image-message .generated-image {
+      border-color: var(--electric-blue);
+      border-radius: 20px 20px 5px 20px;
+    }
+    .message.peer.image-message .generated-image {
+      border-color: rgba(255, 255, 255, 0.2);
+      border-radius: 20px 20px 20px 5px;
+    }
+
+    .input-area { 
+      display: flex; 
+      gap: 10px; 
+      margin-top: 0;
+      padding: 15px 20px;
+      border-top: 1px solid rgba(0, 242, 255, 0.3);
+      background: rgba(0,0,0,0.3);
+      flex-shrink: 0;
+      align-items: center;
+      position: relative;
+    }
+    #msg-input, #room-msg-input {
+      flex: 1; 
+      padding: 10px 5px; 
+      border-radius: 0; 
+      border: none;
+      border-bottom: 2px solid var(--glowing-green);
+      background: transparent; 
+      color: #fff;
+      font-size: 1rem;
+      font-weight: 500;
+      outline: none;
+      transition: border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+    #msg-input::placeholder, #room-msg-input::placeholder {
+      color: rgba(255,255,255,0.4);
+      font-weight: 400;
+      font-style: italic;
+    }
+    #msg-input:focus, #room-msg-input:focus {
+      border-color: var(--electric-blue);
+      box-shadow: 0 5px 15px -5px var(--electric-blue);
+    }
+    .input-area button {
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border-radius: 50%;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .live-btn { background: var(--neon-pink); }
+    .compose-btn { background: var(--glowing-green); }
+
+    .ai-panel {
+      padding: 20px;
+      background: rgba(255,0,230,0.1);
+      border-color: var(--neon-pink);
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .ai-panel h4 {
+      text-align: center;
+      font-size: 1.25rem;
+      font-weight: 900;
+      font-style: italic;
+      text-transform: uppercase;
+      letter-spacing: -0.05em;
+      color: var(--neon-pink);
+      text-shadow: 0 0 10px var(--neon-pink);
+    }
+    .ai-controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.75rem;
+      width: 100%;
+    }
+    .ai-panel button, .ai-panel select {
+      padding: 10px 15px;
+      border-radius: 20px;
+      text-align: center;
+      background: rgba(255,255,255,0.1);
+      border: 1px solid var(--neon-pink);
+      color: var(--neon-pink);
+      font-weight: bold;
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      appearance: none;
+      cursor: pointer;
+    }
+    .ai-panel select option { background: #111; color: var(--neon-pink); }
+
+    .ai-tooltip {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+      background: rgba(0,255,133,0.9); color: #000; padding: 15px;
+      border-radius: 15px; font-weight: bold; z-index: 100;
+      cursor: pointer;
+    }
+    
+    .ar-overlay {
+        position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+        background: rgba(0,0,0,0.9); z-index: 1000;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    .remote-video { width: 100%; height: 100%; object-fit: cover; }
+    .local-video-preview {
+        position: absolute; bottom: 20px; right: 20px;
+        width: 150px; height: auto; border: 2px solid var(--neon-pink); border-radius: 10px;
+    }
+    .ar-controls {
+        position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+        background: rgba(0,0,0,0.5); padding: 10px 20px; border-radius: 20px;
+        display: flex; gap: 20px; align-items: center;
+    }
   `]
 })
-export class SignalsComponent implements OnInit, OnDestroy {
-  private aiService = inject(AiService);
-  private route = inject(ActivatedRoute);
-  private router = inject(Router);
-
-  @ViewChild('localVideo') localVideo!: ElementRef<HTMLVideoElement>;
-
-  activeSubTab = signal<ChatSubTab>('rooms');
-  currentActiveRoom = signal<string | null>(null);
-  currentText = '';
-  isBotTyping = signal(false);
-  isSettingsOpen = signal(false);
-  isUserLive = signal(false);
-  localStream: MediaStream | null = null;
-
-  activeLiveUsers = signal<LiveUser[]>([
-    { id: 'l1', userName: 'VORTEX_69', avatar: 'https://picsum.photos/seed/l1/100/100', isMe: false },
-    { id: 'l2', userName: 'NEON_BREEDER', avatar: 'https://picsum.photos/seed/l2/100/100', isMe: false },
-    { id: 'l3', userName: 'RAW_ALPHA', avatar: 'https://picsum.photos/seed/l3/100/100', isMe: false }
-  ]);
-
-  // Settings
-  dmStealth = signal(false);
-  dmEncryption = signal(100);
-  roomsDiscovery = signal(true);
-  pingsFilter = signal<'all' | 'oinks'>('all');
-
-  tabs = [
-    { id: 'dms' as ChatSubTab, label: 'DMs' },
-    { id: 'rooms' as ChatSubTab, label: 'Rooms' },
-    { id: 'pings' as ChatSubTab, label: 'Pings' }
-  ];
-
-  socialPings = signal<SocialPing[]>([
-    { id: 1, userName: 'AXEL_9', type: 'oink', time: '21:15', read: false },
-    { id: 2, userName: 'NEON_P', type: 'like', time: '20:45', read: true },
-    { id: 3, userName: 'VORTEX_69', type: 'smile', time: '22:10', read: false },
-    { id: 4, userName: 'KAI_X', type: 'tip', time: '23:05', read: false, amount: 25.00 },
-    { id: 5, userName: 'SHADOW', type: 'oink', time: '00:15', read: true }
-  ]);
+export class SignalsComponent implements OnInit, AfterViewInit, OnDestroy {
+  private route: ActivatedRoute = inject(ActivatedRoute);
+  private aiService: AiService = inject(AiService);
+  private cdr = inject(ChangeDetectorRef);
+  private audioService = inject(AudioService);
   
-  // THEMED ROOMS
-  chatRooms = signal(['BAREBACK_FUCKERS', 'BREEDING_ZONE', 'RAW_ALPHA_HUB', 'VULNERABLE_SYNC']);
+  @ViewChild('chatMessagesContainer') private chatContainer!: ElementRef;
+  @ViewChild('localVideo') private localVideoEl!: ElementRef<HTMLVideoElement>;
+  @ViewChild('remoteVideo') private remoteVideoEl!: ElementRef<HTMLVideoElement>;
+
+  activeSubTab = signal<ChatSubTab>('dms');
+  tabs = [ { id: 'dms' as ChatSubTab, label: 'DMs' }, { id: 'rooms' as ChatSubTab, label: 'Chat Rooms' } ];
+
+  dms = signal<ChatUser[]>([ 
+    { id: '1', name: 'Alex', avatarUrl: 'https://picsum.photos/seed/alex/100/100' }, 
+    { id: '2', name: 'Sam', avatarUrl: 'https://picsum.photos/seed/sam/100/100' }, 
+    { id: '3', name: 'Tyler', avatarUrl: 'https://picsum.photos/seed/tyler/100/100' }, 
+    { id: '4', name: 'Jordan', avatarUrl: 'https://picsum.photos/seed/jordan/100/100' }, 
+    { id: '5', name: 'Casey', avatarUrl: 'https://picsum.photos/seed/casey/100/100' }, 
+    { id: '6', name: 'Max', avatarUrl: 'https://picsum.photos/seed/max/100/100' } 
+  ]);
+  rooms = signal<ChatRoom[]>([
+    { id: 'r1', name: 'Breeding', members: 155, topic: '🔥 Actively Seeding', imageUrl: 'https://picsum.photos/seed/breeding/100/100' },
+    { id: 'r2', name: 'Cloudy Corner', members: 78, topic: '☁️ PnP Zone', imageUrl: 'https://picsum.photos/seed/cloudy/100/100' },
+    { id: 'r3', name: 'CreamPies', members: 210, topic: '💦 Unload Zone', imageUrl: 'https://picsum.photos/seed/creampie/100/100' },
+    { id: 'r4', name: 'Raw BBC', members: 124, topic: '♠️ Size Queens Welcome', imageUrl: 'https://picsum.photos/seed/rawbbc/100/100' },
+    { id: 'r5', name: 'Cum Dump', members: 301, topic: 'receptacle needed', imageUrl: 'https://picsum.photos/seed/cumdump/100/100' },
+    { id: 'r6', name: 'Raw. BB Bear', members: 95, topic: '🐻 Woof!', imageUrl: 'https://picsum.photos/seed/bbbear/100/100' },
+    { id: 'r7', name: 'Fill em up', members: 180, topic: '💧 Accepting Deposits', imageUrl: 'https://picsum.photos/seed/fillemup/100/100' }
+  ]);
+  liveStreams = signal<LiveStream[]>([ { id: 'l1', name: 'Jake', viewers: 42, peerId: 'jake-live-xs' }, { id: 'l2', name: 'Raw Night', viewers: 180, peerId: 'raw-night-live-xs' } ]);
   
-  roomMessages = signal<Record<string, ChatMessage[]>>({
-    'BAREBACK_FUCKERS': [
-      { id: 1, sender: 'SYSTEM', text: 'End-to-end encrypted connection established in BAREBACK_FUCKERS.', isMe: false, time: '21:14' },
-      { id: 2, sender: 'VORTEX_69', text: 'Who is live in the hub tonight? 📹', isMe: false, time: '21:15' },
-    ],
-    'BREEDING_ZONE': [],
-    'RAW_ALPHA_HUB': [],
-    'VULNERABLE_SYNC': []
-  });
+  activeChatUser = signal<ChatUser | null>(null);
+  activeChatMessages = signal<ChatMessage[]>([]);
+  newMessage = signal('');
+  searchQuery = signal('');
+  userPosition = signal<{ lat: number, lng: number } | null>(null);
+  
+  activeChatRoom = signal<ChatRoom | null>(null);
+  activeRoomMessages = signal<ChatMessage[]>([]);
+  newRoomMessage = signal('');
 
-  roomMetadata = signal<Record<string, RoomMetadata>>({
-    'BAREBACK_FUCKERS': { id: 'BAREBACK_FUCKERS', lastMessageAt: Date.now() - 100000, unreadCount: 0 },
-    'BREEDING_ZONE': { id: 'BREEDING_ZONE', lastMessageAt: Date.now() - 2000, unreadCount: 1 }
-  });
+  aiSuggestion = signal<string | null>(null);
+  aiStyle = signal('Flirty');
+  aiStyles = ['Flirty', 'Playful', 'Seductive'];
+  isLoadingAiSuggestion = signal(false);
+  isGeneratingImage = signal(false);
+  isAiOptionsOpen = signal(false);
 
-  filteredRooms = computed(() => {
-    const isDM = this.activeSubTab() === 'dms';
-    const rooms = this.chatRooms().filter(r => isDM ? r.startsWith('@') : !r.startsWith('@'));
-    return rooms;
-  });
+  // Live stream state
+  novaVoiceOn = signal(false);
+  hapticModeOn = signal(true);
+  ambientAudioOn = signal(true);
+  isLive = signal(false);
+  isJoiningLive = signal(false);
+  isLiveModalOpen = signal(false);
+  liveMembersInRoom = signal<LiveStream[]>([]);
 
-  totalDMUnread = computed(() => {
-    const meta = this.roomMetadata();
-    return Object.keys(meta)
-      .filter(k => k.startsWith('@'))
-      .reduce((acc, k) => acc + (meta[k]?.unreadCount || 0), 0);
-  });
+  private peer: any;
+  private localStream: MediaStream | null = null;
+  private ambientAudio!: HTMLAudioElement;
 
-  filteredPings = computed(() => {
-    const filter = this.pingsFilter();
-    const pings = this.socialPings();
-    if (filter === 'oinks') return pings.filter(p => p.type === 'oink');
-    return pings;
-  });
+  filteredDms = computed(() => this.dms().filter(dm => dm.name.toLowerCase().includes(this.searchQuery().toLowerCase())));
+  filteredRooms = computed(() => this.rooms().filter(r => r.name.toLowerCase().includes(this.searchQuery().toLowerCase())));
 
-  activeMessages = computed(() => {
-    const room = this.currentActiveRoom();
-    return room ? (this.roomMessages()[room] || []) : [];
-  });
+  constructor() {
+    this.getUserLocation();
+    effect(() => {
+        if (this.activeSubTab() === 'dms') {
+            this.activeChatRoom.set(null);
+        } else if (this.activeSubTab() === 'rooms') {
+            this.activeChatUser.set(null);
+        }
+    });
+  }
+
+  private scrollToBottom(): void {
+    try {
+      if (this.chatContainer) {
+        this.chatContainer.nativeElement.scrollTop = this.chatContainer.nativeElement.scrollHeight;
+      }
+    } catch (err) { /* Fails gracefully if element not ready */ }
+  }
+
+  private initAmbientAudio() {
+    if (typeof Audio !== 'undefined') {
+        this.ambientAudio = new Audio('https://cdn.pixabay.com/download/audio/2022/10/24/audio_a66c89a244.mp3'); 
+        this.ambientAudio.loop = true;
+        this.ambientAudio.volume = 0.1;
+        if (this.ambientAudioOn()) {
+            this.ambientAudio.play().catch(e => console.error("Audio play failed", e));
+        }
+    }
+  }
+
+  openChat(user: ChatUser) {
+    if (!this.dms().find(dm => dm.id === user.id)) {
+      this.dms.update(dms => [user, ...dms]);
+    }
+    this.activeChatUser.set(user);
+    
+    // A simple mock message history
+    const mockHistory: ChatMessage[] = [
+      { text: 'You are now connected with ' + user.name + '.', isUser: false },
+    ];
+    this.activeChatMessages.set(mockHistory);
+
+    this.cdr.detectChanges();
+    setTimeout(() => this.scrollToBottom(), 0);
+  }
+
+  private getUserLocation() {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          this.userPosition.set({ lat: position.coords.latitude, lng: position.coords.longitude });
+        },
+        () => {
+          this.userPosition.set({ lat: 34.0522, lng: -118.2437 }); // Fallback to LA
+        }
+      );
+    } else {
+        this.userPosition.set({ lat: 34.0522, lng: -118.2437 }); // Fallback
+    }
+  }
 
   ngOnInit() {
     this.route.queryParams.subscribe(params => {
-      const dmTarget = params['dm'];
-      if (dmTarget) {
-        this.quickDM(dmTarget);
+      if (params['dm'] && params['name']) {
+        const user = { id: params['dm'], name: params['name'], avatarUrl: 'https://picsum.photos/seed/' + params['name'] + '/100/100' };
+        this.openChat(user);
+        this.activeSubTab.set('dms');
       }
     });
+    this.initAmbientAudio();
   }
 
+  ngAfterViewInit() {
+    if (typeof particlesJS !== 'undefined') {
+        particlesJS('particles-js', {
+            particles: {
+                number: { value: 80, density: { enable: true, value_area: 800 } },
+                color: { value: ['#00f2ff', '#ff00e6', '#00ff85', '#ff6b00'] },
+                shape: { type: 'circle' },
+                opacity: { value: 0.5, random: true },
+                size: { value: 3, random: true },
+                line_linked: { enable: true, distance: 150, color: '#ffffff', opacity: 0.4, width: 1 },
+                move: { enable: true, speed: 6, direction: 'none', random: false, straight: false, out_mode: 'out', bounce: false }
+            },
+            interactivity: {
+                detect_on: 'canvas',
+                events: { onhover: { enable: true, mode: 'repulse' }, onclick: { enable: true, mode: 'push' }, resize: true },
+                modes: { repulse: { distance: 100, duration: 0.4 }, push: { particles_nb: 4 } }
+            },
+            retina_detect: true
+        });
+    }
+    this.scrollToBottom();
+  }
+  
   ngOnDestroy() {
-    this.stopLive();
+    this.ambientAudio?.pause();
   }
 
-  setActiveTab(tab: ChatSubTab) {
-    this.activeSubTab.set(tab);
-    this.currentActiveRoom.set(null);
-    this.isSettingsOpen.set(false);
+  enterRoom(room: ChatRoom) {
+    this.activeChatRoom.set(room);
+    this.activeRoomMessages.set([
+      { text: 'Welcome to ' + room.name + '.', isUser: false },
+    ]);
   }
 
-  openRoom(room: string) {
-    this.currentActiveRoom.set(room);
-    this.roomMetadata.update(rmeta => ({
-      ...rmeta,
-      [room]: { ...rmeta[room], unreadCount: 0 }
-    }));
+  async sendMessage() {
+    if (!this.newMessage().trim() || !this.activeChatUser()) return;
+    this.activeChatMessages.update(m => [...m, { text: this.newMessage(), isUser: true }]);
+    this.audioService.playMessageSent();
+    this.newMessage.set('');
+    this.cdr.detectChanges();
+    this.scrollToBottom();
+
+    this.isLoadingAiSuggestion.set(true);
+    setTimeout(async () => {
+      const chatHistory = this.activeChatMessages().map(m => m.isUser ? 'User: ' + m.text : 'Peer: ' + m.text).join('\n');
+      const suggestion = await this.aiService.echoQuery(chatHistory, this.aiStyle());
+      this.aiSuggestion.set(suggestion);
+      this.isLoadingAiSuggestion.set(false);
+    }, 1000);
+  }
+  
+  sendRoomMessage() {
+     if (!this.newRoomMessage().trim() || !this.activeChatRoom()) return;
+    this.activeRoomMessages.update(m => [...m, { text: this.newRoomMessage(), isUser: true }]);
+    this.audioService.playMessageSent();
+    this.newRoomMessage.set('');
+    this.cdr.detectChanges();
+    this.scrollToBottom();
   }
 
-  closeChat() {
-    this.currentActiveRoom.set(null);
-    this.stopLive();
-  }
-
-  getRoomAvatar(room: string): string {
-    const seeds: Record<string, string> = {
-      'BAREBACK_FUCKERS': 'bbhub',
-      'BREEDING_ZONE': 'breed',
-      'RAW_ALPHA_HUB': 'rawnet',
-      'VULNERABLE_SYNC': 'sync'
-    };
-    const seed = seeds[room] || 'default';
-    return `https://picsum.photos/seed/${seed}/200/200`;
-  }
-
-  // --- Ping Utility Helpers ---
-  getPingIcon(type: PingType): string {
-    const icons: Record<PingType, string> = {
-      'oink': '🐷',
-      'like': '❤️',
-      'smile': '😊',
-      'tip': '💰'
-    };
-    return icons[type];
-  }
-
-  getPingColor(type: PingType): string {
-    const colors: Record<PingType, string> = {
-      'oink': 'var(--vivid-gold)',
-      'like': 'var(--primary)',
-      'smile': 'var(--accent)',
-      'tip': 'var(--vivid-emerald)'
-    };
-    return colors[type];
-  }
-
-  getPingDescription(ping: SocialPing): string {
-    switch (ping.type) {
-      case 'oink': return 'Transmitted a Social Oink Pulse';
-      case 'like': return 'Favorited your Neural Signal';
-      case 'smile': return 'Sent a Friendly Smile Signal';
-      case 'tip': return `Authorized a LUX Tip Node: ${ping.amount} LX`;
-      default: return 'Engagement Signal Detected';
+  useSuggestion() {
+    if (this.aiSuggestion()) {
+      this.newMessage.set(this.aiSuggestion()!);
+      this.aiSuggestion.set(null);
     }
   }
 
-  // --- Ping Actions ---
-  replyToPing(ping: SocialPing) {
-    this.quickDM(ping.userName);
-    this.markPingRead(ping.id);
+  async aiCompose() {
+    const chatHistory = this.activeChatMessages().map(m => m.isUser ? 'User: ' + m.text : 'Peer: ' + m.text).join('\n');
+    const suggestion = await this.aiService.echoQuery(chatHistory, this.aiStyle());
+    this.newMessage.set(suggestion);
   }
 
-  oinkBack(ping: SocialPing) {
-    alert(`Oink Signal Broadcast returned to ${ping.userName}! 🐷`);
-    this.markPingRead(ping.id);
+  async aiComposeRoom() {
+    const topic = this.activeChatRoom()?.topic || 'general chat';
+    const suggestion = await this.aiService.conciergeQuery('Write a witty message for a chat room about "' + topic + '"');
+    this.newRoomMessage.set(suggestion);
   }
-
-  ignorePing(id: number) {
-    this.socialPings.update(pings => pings.filter(p => p.id !== id));
-  }
-
-  tipPing(ping: SocialPing) {
-    this.router.navigate(['/profile'], { queryParams: { tab: 'bank', target: ping.userName } });
-    this.markPingRead(ping.id);
-  }
-
-  linkBuddyPing(ping: SocialPing) {
-     alert(`Neural Handshake: ${ping.userName} added to linked nodes.`);
-     this.markPingRead(ping.id);
-  }
-
-  private markPingRead(id: number) {
-    this.socialPings.update(pings => pings.map(p => p.id === id ? { ...p, read: true } : p));
-  }
-
-  // --- Neural Live Stage Protocols ---
-  async toggleLive() {
-    if (this.isUserLive()) {
-      this.stopLive();
-    } else {
-      try {
-        this.localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        this.isUserLive.set(true);
-        setTimeout(() => {
-           if (this.localVideo) {
-              this.localVideo.nativeElement.srcObject = this.localStream;
-           }
-        }, 100);
-      } catch (err) {
-        alert('Neural Link Hardware Error: Camera/Mic Access Denied.');
+  
+  async aiGenerateImage() {
+    if (this.isGeneratingImage()) return;
+    this.isGeneratingImage.set(true);
+    try {
+      const history = (this.activeSubTab() === 'dms' ? this.activeChatMessages() : this.activeRoomMessages())
+        .map(m => m.text).filter(Boolean).join('\n');
+      const prompt = await this.aiService.summarizeForImagePrompt(history || 'A cyberpunk social scene');
+      const imageUrl = await this.aiService.generateImageFromPrompt(prompt);
+      const msg = { isUser: true, imageUrl };
+      if (this.activeSubTab() === 'dms') {
+        this.activeChatMessages.update(m => [...m, msg]);
+      } else {
+        this.activeRoomMessages.update(m => [...m, msg]);
       }
+    } catch(e) {
+      console.error('Image generation failed', e);
+    } finally {
+      this.isGeneratingImage.set(false);
     }
   }
 
-  stopLive() {
-    if (this.localStream) {
-      this.localStream.getTracks().forEach(track => track.stop());
+  shareLocation() {
+    if (this.userPosition()) {
+      const { lat, lng } = this.userPosition()!;
+      this.activeChatMessages.update(m => [...m, {
+        isUser: true,
+        location: { lat, lng, address: 'Current Location' }
+      }]);
     }
-    this.localStream = null;
-    this.isUserLive.set(false);
   }
 
-  // --- Interactive Actions ---
-  pulseCheck() {
-    const room = this.currentActiveRoom();
-    if (!room) return;
-    alert(`NEURAL PULSE CHECK initialized in ${room}! Everyone pinged. ⚡`);
+  generateUberLinkForDropoff(location: { lat: number, lng: number }): string {
+    return 'https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff[latitude]=' + location.lat + '&dropoff[longitude]=' + location.lng;
   }
 
-  dropLux() {
-    alert('LUX Rain established. Peer-to-peer distribution active. 💰');
+  generateLyftLinkForDropoff(location: { lat: number, lng: number }): string {
+    return 'https://lyft.com/ride?id=lyft&destination[latitude]=' + location.lat + '&destination[longitude]=' + location.lng;
   }
 
-  oinkAction(room: string) {
-    alert(`Oink Signal Broadcast to ${room}! 🐷`);
+  // Live Methods
+  toggleNovaVoice() { this.novaVoiceOn.update(v => !v); }
+  toggleHapticMode() { this.hapticModeOn.update(v => !v); if (this.hapticModeOn()) navigator.vibrate(100); }
+  toggleAmbientSound() { 
+    this.ambientAudioOn.update(v => !v); 
+    if (this.ambientAudioOn()) this.ambientAudio.play().catch(e => console.error(e));
+    else this.ambientAudio.pause();
+  }
+  aiVoiceClone() { /* To be implemented */ }
+
+  showLiveMembers() {
+    this.liveMembersInRoom.set(this.liveStreams());
+    this.isLiveModalOpen.set(true);
   }
 
-  getSnippet(room: string) {
-    const msgs = this.roomMessages()[room];
-    if (!msgs || msgs.length === 0) return 'Signal Node Active';
-    const last = msgs[msgs.length - 1];
-    return `${last.isMe ? 'You: ' : ''}${last.text}`;
-  }
-
-  getRecency(room: string) {
-    const meta = this.roomMetadata()[room];
-    if (!meta) return 'LIVE';
-    return 'NOW';
-  }
-
-  getUnreadCount(room: string) {
-    return this.roomMetadata()[room]?.unreadCount || 0;
-  }
-
-  clearDMs() {
-    this.chatRooms.update(rooms => rooms.filter(r => !r.startsWith('@')));
-    this.setActiveTab('dms');
-  }
-
-  clearPings() {
-    this.socialPings.set([]);
-  }
-
-  quickDM(userName: string) {
-    const roomName = `@${userName}`.toUpperCase();
-    if (!this.chatRooms().includes(roomName)) {
-      this.chatRooms.update(rooms => [...rooms, roomName]);
-      this.roomMessages.update(rms => ({
-        ...rms,
-        [roomName]: [{ id: Date.now(), sender: 'SYSTEM', text: `Private Link Established.`, isMe: false, time: this.getTime() }]
-      }));
+  async initiateMyStream() {
+    this.isLiveModalOpen.set(false);
+    this.isJoiningLive.set(true);
+    await this.setupLocalMedia();
+    if(this.localStream) {
+      this.localVideoEl.nativeElement.srcObject = this.localStream;
+      this.isLive.set(true);
     }
-    this.roomMetadata.update(meta => ({
-      ...meta,
-      [roomName]: { id: roomName, lastMessageAt: Date.now(), unreadCount: 0 }
-    }));
-    this.activeSubTab.set('dms');
-    this.currentActiveRoom.set(roomName);
+    this.isJoiningLive.set(false);
   }
 
-  inputPlaceholder() {
-    return 'Transmit Signal...';
+  async joinLive(stream: LiveStream) {
+    this.isLiveModalOpen.set(false);
+    this.isJoiningLive.set(true);
+    await this.setupLocalMedia();
+    this.isLive.set(true);
+    this.isJoiningLive.set(false);
   }
-
-  private getTime() {
-    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  
+  closeLiveView() {
+    this.isLive.set(false);
+    this.isJoiningLive.set(false);
+    this.localStream?.getTracks().forEach(track => track.stop());
   }
-
-  async send() {
-    if (!this.currentText || !this.currentActiveRoom()) return;
-    const msgText = this.currentText;
-    const currentRoom = this.currentActiveRoom()!;
-    this.roomMessages.update(rms => {
-      const messages = rms[currentRoom] || [];
-      return { ...rms, [currentRoom]: [...messages, { id: Date.now(), sender: 'Me', text: msgText, isMe: true, time: this.getTime() }] };
-    });
-    this.currentText = '';
+  
+  private async setupLocalMedia() {
+    try {
+      this.localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch (e) {
+      console.error('Could not get media stream', e);
+    }
   }
 }

@@ -1,278 +1,556 @@
-
-import { Component, signal, inject, computed } from '@angular/core';
+import { Component, signal, inject, computed, AfterViewInit, ViewChild, ElementRef, ChangeDetectorRef, ChangeDetectionStrategy, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { AiService } from '../services/ai.service';
 
-type AssistantMode = 'standard' | 'thinking' | 'maps' | 'creative' | 'concierge';
+declare var particlesJS: any;
+
+interface ChatMessage {
+  text: string;
+  isUser: boolean;
+  isProactive?: boolean;
+}
 
 @Component({
   selector: 'app-xs',
   imports: [CommonModule, FormsModule],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[class.light-mode]': 'isLightMode()',
+  },
   template: `
-    <div class="p-6 pb-32 min-h-screen">
-      <!-- Mode Selection Header -->
-      <div class="p-8 bg-gradient-to-br from-[#1a1a2e] via-[#16213e] to-[#0f3460] rounded-[3.5rem] mb-10 shadow-2xl relative overflow-hidden group border border-white/10">
-        <div class="absolute inset-0 opacity-20" style="background-image: radial-gradient(circle at 2px 2px, white 1px, transparent 0); background-size: 30px 30px;"></div>
-        <div class="relative z-10">
-          <h2 class="text-4xl font-black text-white italic uppercase leading-tight mb-6 tracking-tighter drop-shadow-2xl flex items-center gap-4">
-            Neural Link
-            @if (activeMode() === 'concierge') {
-              <span class="px-3 py-1 bg-[var(--vivid-gold)] text-black text-[9px] font-black rounded-full animate-pulse tracking-[0.2em]">EXPERT</span>
-            }
-          </h2>
-          
-          <!-- Mode Tabs - Optimized for 5-tab fit -->
-          <div class="flex p-1 bg-black/40 rounded-[2.2rem] border border-white/10 backdrop-blur-2xl shadow-inner overflow-x-auto no-scrollbar">
-             @for (m of modes; track m.id) {
-               <button (click)="switchMode(m.id)"
-                       class="flex-1 min-w-[65px] py-3.5 rounded-[1.8rem] text-[7.5px] font-black uppercase tracking-widest transition-all duration-500 relative overflow-hidden shrink-0"
-                       [class.text-white]="activeMode() === m.id"
-                       [class.text-white/40]="activeMode() !== m.id">
-                  @if (activeMode() === m.id) {
-                     <div class="absolute inset-0 bg-white/10 animate-pulse"></div>
-                  }
-                  <span class="relative z-10 italic">{{ m.label }}</span>
-               </button>
-             }
-          </div>
-        </div>
-      </div>
-      
-      <div class="space-y-10">
-        <div>
-          <div class="flex justify-between items-end mb-5 px-4">
-            <h3 class="text-[var(--accent)] mono text-[10px] font-black uppercase tracking-[0.4em] drop-shadow-[0_0_12px_var(--accent)] italic">
-              {{ statusLabel() }}
-            </h3>
-            @if (isProcessing()) {
-              <div class="flex items-center gap-2">
-                <span class="text-[9px] mono text-[var(--primary)] animate-pulse font-black tracking-widest uppercase italic">
-                   SYNTESIZING SIGNAL...
-                </span>
-              </div>
-            } @else {
-              <span class="text-[9px] mono text-[var(--vivid-emerald)] font-black tracking-widest uppercase italic shadow-[0_0_10px_var(--vivid-emerald)]">Link Active</span>
-            }
-          </div>
-          
-          <div class="p-8 glass border border-white/20 rounded-[3.5rem] relative overflow-hidden shadow-[0_50px_100px_rgba(0,0,0,0.7)] backdrop-blur-3xl min-h-[18rem] flex flex-col">
-            
-            <!-- Vision Preview -->
-            @if (activeMode() === 'creative' && selectedImage()) {
-              <div class="mb-8 relative group animate-fade-in-up">
-                 <img [src]="selectedImage()" class="w-full h-48 object-cover rounded-[2.5rem] border border-white/10 shadow-2xl">
-                 <button (click)="clearImage()" class="absolute top-4 right-4 w-10 h-10 bg-black/60 backdrop-blur-xl border border-white/20 rounded-full flex items-center justify-center text-white active:scale-90 transition-all">
-                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M6 18L18 6M6 6l12 12" stroke-width="3" stroke-linecap="round"></path></svg>
-                 </button>
-              </div>
-            }
+    <div id="particles-js" class="absolute inset-0 top-0 left-0 w-full h-full"></div>
+    <div class="container relative z-[1] max-w-7xl mx-auto p-5">
+        <header class="flex justify-between items-center border-b-[1px] border-[var(--electric-blue)] pb-2.5">
+            <h1 class="bg-gradient-to-r from-[var(--neon-pink)] to-[var(--electric-blue)] bg-clip-text text-transparent">Nexus AI Hub</h1>
+            <div class="theme-toggle">
+                <button id="theme-btn" (click)="toggleTheme()">{{ isLightMode() ? 'Toggle Dark Mode' : 'Toggle Light Mode' }}</button>
+            </div>
+        </header>
 
-            <!-- Result Area -->
-            <div class="flex-1 transition-all duration-700">
-              @if (aiResponse()) {
-                <div class="space-y-6 animate-fade-in">
-                  <div class="p-6 bg-white/5 border border-white/5 rounded-[2.5rem] shadow-inner relative overflow-hidden">
-                    @if (activeMode() === 'concierge') {
-                      <div class="absolute top-0 right-0 p-4 opacity-10">
-                        <svg class="w-16 h-16" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
-                      </div>
+        <div id="avatar-container">
+            <div class="avatar-glow"></div>
+        </div>
+
+        <div class="dashboard">
+            <aside class="quick-access">
+                <h2>Quick Fixes</h2>
+                @for(issue of quickFixes; track issue) {
+                  <div class="bubble" (click)="handleBubbleClick(issue)">{{ issue }}</div>
+                }
+            </aside>
+
+            <main class="chat-window">
+                <div #chatMessagesEl id="chat-messages">
+                    @for(msg of messages(); track $index) {
+                      <div [class.user-msg]="msg.isUser" 
+                           [class.ai-msg]="!msg.isUser"
+                           [class.proactive-msg]="msg.isProactive">{{ msg.text }}</div>
                     }
-                    <p class="text-[14px] text-white/90 leading-relaxed font-medium tracking-tight whitespace-pre-wrap relative z-10">{{ aiResponse() }}</p>
-                  </div>
-                  
-                  @if (sources().length > 0 && activeMode() === 'standard') {
-                    <div class="pt-6 border-t border-white/10">
-                      <p class="text-[8px] font-black uppercase text-gray-500 tracking-[0.5em] mb-4 italic">Neural Grounding Sources</p>
-                      <div class="flex flex-wrap gap-2.5">
-                        @for (s of sources(); track s) {
-                          @if (s.web?.uri) {
-                            <a [href]="s.web.uri" target="_blank" class="px-5 py-2.5 bg-white/5 border border-white/10 rounded-[1.2rem] text-[8px] font-black uppercase tracking-widest text-[var(--accent)] hover:bg-[var(--accent)] hover:text-black transition-all truncate max-w-[140px] italic shadow-lg">
-                              {{ s.web.title || 'Uplink' }}
-                            </a>
-                          }
-                        }
-                      </div>
+                </div>
+                <div class="input-area">
+                    <input type="text" id="user-input" placeholder="Ask Nova anything..." [(ngModel)]="userInput" (keyup.enter)="sendMessage()">
+                    <button id="send-btn" (click)="sendMessage()">Send</button>
+                    <button id="voice-btn" (click)="startVoiceRecognition()">🎤 Voice</button>
+                    <label for="image-upload" class="upload-btn">📷</label>
+                    <input type="file" id="image-upload" accept="image/*" class="hidden" (change)="onImageUpload($event)">
+                </div>
+                 @if(uploadedImage()) {
+                    <div class="relative w-24 h-24 mt-2 p-1 border border-[var(--glowing-green)] rounded-lg">
+                        <img [src]="uploadedImage()" class="w-full h-full object-cover rounded-md">
+                        <button (click)="uploadedImage.set(null)" class="absolute -top-2 -right-2 w-6 h-6 bg-red-500 text-white rounded-full text-xs font-bold">X</button>
                     </div>
-                  }
+                 }
+                <div id="points-display">Nova Points: {{ novaPoints() }}</div>
+            </main>
+
+            <aside class="fun-zone">
+                <h2>Fun Zone</h2>
+                <div id="entertainment-carousel">
+                    @for(item of funZoneItems(); track item) {
+                      <div class="fun-item">{{ item }}</div>
+                    }
                 </div>
-              } @else {
-                <div class="flex flex-col items-center justify-center py-16 opacity-30 group">
-                   <div class="w-20 h-20 rounded-full border-2 border-dashed border-white/20 animate-spin-slow mb-8 flex items-center justify-center">
-                      <div class="w-4 h-4 bg-white/20 rounded-full animate-ping"></div>
-                   </div>
-                   <p class="text-[10px] font-black uppercase tracking-[0.6em] text-white italic">Node Standby</p>
-                </div>
-              }
-            </div>
-
-            <!-- Input Bar -->
-            <div class="flex gap-3 mt-10 relative">
-              @if (activeMode() === 'creative') {
-                <button (click)="imageInput.click()" class="w-16 h-16 bg-white/5 border border-white/10 rounded-2xl flex items-center justify-center text-white/40 hover:text-[var(--primary)] transition-all active:scale-95 shadow-xl shrink-0">
-                  <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14" stroke-width="2.5"></path></svg>
-                </button>
-                <input #imageInput type="file" class="hidden" accept="image/*" (change)="onImageSelected($event)">
-              }
-              
-              <input [(ngModel)]="query" 
-                     [placeholder]="inputPlaceholder()"
-                     (keyup.enter)="ask()"
-                     class="flex-1 bg-black/40 border border-white/10 rounded-2xl px-8 py-5 text-sm font-black text-white outline-none focus:border-[var(--accent)]/50 transition-all shadow-inner italic">
-              
-              <button (click)="ask()" 
-                      [disabled]="isProcessing() || !query"
-                      class="w-16 h-16 bg-[var(--accent)] text-black rounded-2xl flex items-center justify-center shadow-[0_10px_30px_rgba(0,255,242,0.3)] active:scale-95 disabled:opacity-10 transition-all border-2 border-white/20 shrink-0">
-                <svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" stroke-width="4"></path></svg>
-              </button>
-            </div>
-          </div>
+                <button id="feedback-btn" (click)="giveFeedback()">Give Feedback</button>
+            </aside>
         </div>
 
-        <!-- Suggested Signal Chips -->
-        <div class="space-y-4">
-           <h4 class="text-[9px] font-black uppercase tracking-[0.6em] text-gray-600 ml-6 italic">Suggested Signals</h4>
-           <div class="flex flex-wrap gap-3 px-4 overflow-x-auto no-scrollbar pb-2">
-              @for (suggest of suggestions(); track suggest) {
-                <button (click)="applySuggestion(suggest)" class="whitespace-nowrap px-5 py-3 bg-white/5 border border-white/5 rounded-2xl text-[9px] font-black uppercase tracking-widest text-white/50 hover:bg-white/10 hover:text-[var(--accent)] hover:border-[var(--accent)]/30 transition-all shadow-lg active:scale-95 italic">
-                  {{ suggest }}
-                </button>
-              }
-           </div>
-        </div>
-
-        <!-- Feature Cards -->
-        <div class="grid grid-cols-2 gap-5">
-           <div (click)="switchMode('concierge')" class="p-8 bg-white/5 border border-white/10 rounded-[3rem] flex flex-col justify-between group hover:border-[var(--vivid-gold)]/50 transition-all shadow-xl aspect-square cursor-pointer active:scale-95 overflow-hidden relative">
-             <div class="absolute inset-0 bg-gradient-to-br from-[var(--vivid-gold)]/5 to-transparent"></div>
-             <div class="w-14 h-14 bg-gradient-to-br from-[var(--vivid-gold)] to-[#ff4d00] rounded-2xl flex items-center justify-center border-2 border-white/20 shadow-lg group-hover:scale-110 transition-transform relative z-10">
-               <svg class="w-8 h-8 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 21v-8.25M15.75 21v-8.25M8.25 21v-8.25M3 9l9-6 9 6m-1.5 12V10.332A48.36 48.36 0 0012 9.75c-2.551 0-5.056.2-7.5.582V21M3 21h18" stroke-width="2.5"></path></svg>
-             </div>
-             <span class="text-[12px] font-black uppercase tracking-widest leading-tight italic text-white group-hover:text-[var(--vivid-gold)] transition-colors relative z-10">Concierge<br>Support</span>
-           </div>
-           <div (click)="switchMode('thinking')" class="p-8 bg-white/5 border border-white/10 rounded-[3rem] flex flex-col justify-between group hover:border-[var(--primary)]/50 transition-all shadow-xl aspect-square cursor-pointer active:scale-95">
-             <div class="w-14 h-14 bg-gradient-to-br from-[#ff00a2] to-[#9d00ff] rounded-2xl flex items-center justify-center border-2 border-white/20 shadow-lg group-hover:scale-110 transition-transform">
-               <svg class="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M13 10V3L4 14h7v7l9-11h-7z" stroke-width="3"></path></svg>
-             </div>
-             <span class="text-[12px] font-black uppercase tracking-widest leading-tight italic text-white group-hover:text-[var(--primary)] transition-colors">Neural<br>Deep Link</span>
-           </div>
-        </div>
-      </div>
+        <footer>
+            <p>Powered by Gemini • © 2026</p>
+        </footer>
     </div>
   `,
   styles: [`
-    .glass { background: rgba(255, 255, 255, 0.02); backdrop-filter: blur(50px); }
-    @keyframes spinSlow { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    .animate-spin-slow { animation: spinSlow 12s linear infinite; }
-    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-    @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-    .animate-fade-in { animation: fadeIn 0.8s ease-out forwards; }
-    .animate-fade-in-up { animation: fadeInUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    .no-scrollbar::-webkit-scrollbar { display: none; }
+    :host {
+        --electric-blue: #00f2ff;
+        --neon-pink: #ff00e6;
+        --glowing-green: #00ff85;
+        --fiery-orange: #ff6b00;
+        display: block;
+        font-family: 'Arial', sans-serif;
+        background: #0a0a0a;
+        color: #fff;
+        overflow: hidden;
+        height: 100%;
+        overflow-y: auto;
+    }
+
+    .container {
+        position: relative;
+        z-index: 1;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 20px;
+    }
+
+    header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-bottom: 1px solid var(--electric-blue);
+        padding-bottom: 10px;
+    }
+
+    h1 {
+        background: linear-gradient(45deg, var(--neon-pink), var(--electric-blue));
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }
+
+    .theme-toggle button {
+        background: var(--glowing-green);
+        border: none;
+        padding: 8px 16px;
+        border-radius: 20px;
+        cursor: pointer;
+        transition: transform 0.3s;
+        color: #000;
+    }
+
+    .theme-toggle button:hover {
+        transform: scale(1.05);
+        box-shadow: 0 0 15px var(--glowing-green);
+    }
+
+    #particles-js {
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        top: 0;
+        left: 0;
+        z-index: 0;
+    }
+
+    #avatar-container {
+        width: 200px;
+        height: 200px;
+        margin: 20px auto;
+        border: 2px solid var(--neon-pink);
+        border-radius: 50%;
+        overflow: hidden;
+        box-shadow: 0 0 20px var(--neon-pink);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle, rgba(255,0,230,0.2) 0%, rgba(10,10,10,0) 70%);
+    }
+
+    .avatar-glow {
+        width: 80px;
+        height: 80px;
+        background: radial-gradient(circle, var(--electric-blue) 0%, rgba(0,242,255,0) 70%);
+        border-radius: 50%;
+        box-shadow: 0 0 30px var(--electric-blue);
+        animation: pulse 2s infinite ease-in-out;
+    }
+
+    @keyframes pulse {
+        0% { transform: scale(0.9); opacity: 0.7; }
+        50% { transform: scale(1.1); opacity: 1; }
+        100% { transform: scale(0.9); opacity: 0.7; }
+    }
+
+    .dashboard {
+        display: grid;
+        grid-template-columns: 1fr 2fr 1fr;
+        gap: 20px;
+    }
+
+    .quick-access, .fun-zone {
+        background: rgba(255, 255, 255, 0.1);
+        padding: 20px;
+        border-radius: 15px;
+        box-shadow: 0 0 15px var(--electric-blue);
+    }
+
+    .bubble {
+        background: linear-gradient(45deg, var(--fiery-orange), var(--neon-pink));
+        color: #fff;
+        padding: 10px 20px;
+        margin: 10px 0;
+        border-radius: 50px;
+        cursor: pointer;
+        text-align: center;
+        transition: all 0.3s;
+    }
+
+    .bubble:hover {
+        transform: translateY(-5px);
+        box-shadow: 0 5px 15px var(--fiery-orange);
+    }
+
+    .chat-window {
+        background: rgba(0, 0, 0, 0.5);
+        padding: 20px;
+        border-radius: 15px;
+        display: flex;
+        flex-direction: column;
+    }
+
+    #chat-messages {
+        margin-bottom: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding-right: 10px;
+    }
+
+    .user-msg {
+        align-self: flex-end;
+        background: var(--electric-blue);
+        color: #000;
+        padding: 10px 15px;
+        border-radius: 20px 20px 5px 20px;
+        max-width: 80%;
+    }
+
+    .ai-msg {
+        align-self: flex-start;
+        background: rgba(255, 255, 255, 0.2);
+        padding: 10px 15px;
+        border-radius: 20px 20px 20px 5px;
+        max-width: 80%;
+    }
+    
+    .proactive-msg {
+        background: rgba(0, 255, 133, 0.2);
+        border-left: 3px solid var(--glowing-green);
+    }
+
+    .input-area {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+    }
+
+    #user-input {
+        flex: 1;
+        padding: 10px;
+        border: 1px solid var(--glowing-green);
+        border-radius: 20px;
+        background: transparent;
+        color: #fff;
+    }
+
+    button, .upload-btn {
+        background: var(--electric-blue);
+        border: none;
+        padding: 10px 20px;
+        border-radius: 20px;
+        cursor: pointer;
+        transition: box-shadow 0.3s;
+        color: #000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+    
+    .upload-btn {
+        background: var(--glowing-green);
+    }
+
+    button:hover, .upload-btn:hover {
+        box-shadow: 0 0 15px var(--electric-blue);
+    }
+    .upload-btn:hover {
+        box-shadow: 0 0 15px var(--glowing-green);
+    }
+    
+    #entertainment-carousel .fun-item {
+        background: linear-gradient(45deg, var(--glowing-green), var(--fiery-orange));
+        padding: 10px;
+        margin: 5px 0;
+        border-radius: 10px;
+    }
+    
+    #points-display {
+      text-align: center;
+      margin-top: 10px;
+      font-size: 1em;
+      font-weight: bold;
+      color: var(--neon-pink);
+    }
+
+    #feedback-btn {
+        background: var(--fiery-orange);
+        border: none;
+        padding: 10px 20px;
+        border-radius: 20px;
+        cursor: pointer;
+        margin-top: 20px;
+        width: 100%;
+        transition: transform 0.3s;
+    }
+    #feedback-btn:hover {
+      transform: scale(1.05);
+      box-shadow: 0 0 15px var(--fiery-orange);
+    }
+
+    :host(.light-mode) { background: #f0f0f0; color: #000; }
+    :host(.light-mode) .quick-access, :host(.light-mode) .fun-zone { background: rgba(0, 0, 0, 0.1); }
+    :host(.light-mode) .chat-window { background: rgba(255,255,255,0.7); }
+    :host(.light-mode) #user-input { color: #000; }
+    :host(.light-mode) .ai-msg { background: rgba(0,0,0,0.1); }
+    :host(.light-mode) h1 { color: #000; }
+    
+    footer { text-align: center; margin-top: 20px; opacity: 0.5; }
+
+    @keyframes glow { 0% { text-shadow: 0 0 10px var(--neon-pink); } 50% { text-shadow: 0 0 20px var(--neon-pink); } 100% { text-shadow: 0 0 10px var(--neon-pink); } }
+    h2 { animation: glow 2s infinite; }
+
+    @media (max-width: 1024px) {
+      .dashboard {
+        grid-template-columns: 1fr 1fr;
+      }
+      .chat-window {
+        grid-column: 1 / -1;
+        order: 1;
+      }
+      .quick-access {
+        order: 2;
+      }
+      .fun-zone {
+        order: 3;
+      }
+    }
+    @media (max-width: 768px) {
+      .dashboard {
+        grid-template-columns: 1fr;
+      }
+      .chat-window, .quick-access, .fun-zone {
+        grid-column: auto;
+        order: initial;
+      }
+    }
   `]
 })
-export class XsComponent {
+export class XsComponent implements OnInit, AfterViewInit, OnDestroy {
   private aiService = inject(AiService);
+  private cdr = inject(ChangeDetectorRef);
+
+  @ViewChild('chatMessagesEl') private chatMessagesEl!: ElementRef<HTMLDivElement>;
   
-  query = '';
-  aiResponse = signal('');
-  sources = signal<any[]>([]);
-  isProcessing = signal(false);
-  activeMode = signal<AssistantMode>('standard');
-  selectedImage = signal<string | null>(null);
+  isLightMode = signal(false);
+  userInput = signal('');
+  messages = signal<ChatMessage[]>([]);
+  uploadedImage = signal<string | null>(null);
 
-  modes = [
-    { id: 'standard' as AssistantMode, label: 'Search' },
-    { id: 'thinking' as AssistantMode, label: 'Think' },
-    { id: 'maps' as AssistantMode, label: 'Maps' },
-    { id: 'creative' as AssistantMode, label: 'Create' },
-    { id: 'concierge' as AssistantMode, label: 'Support' }
-  ];
+  novaPoints = signal(0);
+  
+  quickFixes = ['App Crashes', 'Account Help', 'Network Issues'];
+  funZoneItems = signal<string[]>([]);
+  
+  private onlineHandler = () => this.checkNetworkStatus();
+  private offlineHandler = () => this.checkNetworkStatus();
 
-  statusLabel = computed(() => {
-    switch(this.activeMode()) {
-      case 'thinking': return 'Neural Engine Lvl 5';
-      case 'maps': return 'Live Geo Grounding';
-      case 'creative': return 'Volumetric Vision Mode';
-      case 'concierge': return 'Concierge Protocol Active';
-      default: return 'Search Grid Active';
-    }
-  });
-
-  suggestions = computed(() => {
-    switch(this.activeMode()) {
-      case 'thinking': return ['Explain NFT protocol', 'Draft privacy policy', 'Code a neural net'];
-      case 'maps': return ['Events in Mayfair', 'Best Soho bars', 'Gyms near me'];
-      case 'creative': return ['Analyze image vibe', 'Write an ad copy', 'Draft profile bio'];
-      case 'concierge': return ['How do I withdraw LUX?', 'Explain Scene Studio', 'Is my data encrypted?', 'Upgrade to Infinite'];
-      default: return ['Latest tech news', 'Crypto heat map', 'Trending signals'];
-    }
-  });
-
-  inputPlaceholder() {
-    switch(this.activeMode()) {
-      case 'thinking': return 'Ask a multi-layer question...';
-      case 'maps': return 'Where is the heat today?';
-      case 'creative': return 'Analyze or generate content...';
-      case 'concierge': return 'Describe your issue or query...';
-      default: return 'Broadcasting query...';
-    }
+  ngOnInit() {
+    this.loadState();
+    this.checkNetworkStatus();
+    this.checkBattery();
+    window.addEventListener('online', this.onlineHandler);
+    window.addEventListener('offline', this.offlineHandler);
   }
 
-  switchMode(mode: AssistantMode) {
-    this.activeMode.set(mode);
-    this.aiResponse.set('');
-    this.sources.set([]);
+  ngAfterViewInit() {
+    this.initParticles();
+    if (this.messages().length === 0) {
+      this.addMessage({ text: 'Nova: Welcome to the Nexus AI Hub. How can I assist you?', isUser: false });
+    }
+    this.refreshFunZone();
+    this.scrollToBottom();
   }
-
-  onImageSelected(event: any) {
-    const file = event.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (e: any) => this.selectedImage.set(e.target.result);
-      reader.readAsDataURL(file);
+  
+  ngOnDestroy() {
+      window.removeEventListener('online', this.onlineHandler);
+      window.removeEventListener('offline', this.offlineHandler);
+  }
+  
+  private initParticles() {
+      if (typeof particlesJS !== 'undefined') {
+        particlesJS('particles-js', {
+            particles: {
+                number: { value: 80, density: { enable: true, value_area: 800 } },
+                color: { value: ['#00f2ff', '#ff00e6', '#00ff85', '#ff6b00'] },
+                shape: { type: 'circle' },
+                opacity: { value: 0.5, random: true },
+                size: { value: 3, random: true },
+                line_linked: { enable: true, distance: 150, color: '#ffffff', opacity: 0.4, width: 1 },
+                move: { enable: true, speed: 6, direction: 'none', random: false, straight: false, out_mode: 'out', bounce: false }
+            },
+            interactivity: {
+                detect_on: 'canvas',
+                events: { onhover: { enable: true, mode: 'repulse' }, onclick: { enable: true, mode: 'push' }, resize: true },
+                modes: { repulse: { distance: 100, duration: 0.4 }, push: { particles_nb: 4 } }
+            },
+            retina_detect: true
+        });
     }
   }
 
-  clearImage() {
-    this.selectedImage.set(null);
+  toggleTheme() { this.isLightMode.update(v => !v); }
+
+  private addMessage(message: ChatMessage) {
+    this.messages.update(msgs => [...msgs, message]);
+    this.saveState();
+    if (!message.isUser) {
+      this.speak(message.text);
+    }
+    this.cdr.detectChanges();
+    this.scrollToBottom();
   }
 
-  applySuggestion(text: string) {
-    this.query = text;
-    this.ask();
-  }
+  async sendMessage() {
+    const query = this.userInput().trim();
+    const image = this.uploadedImage();
+    if (!query && !image) return;
 
-  async ask() {
-    if (!this.query || this.isProcessing()) return;
-    const temp = this.query;
-    this.query = '';
-    this.isProcessing.set(true);
-    this.aiResponse.set('');
-    this.sources.set([]);
-    
+    this.addMessage({ text: query || 'Analyzing image...', isUser: true });
+    this.userInput.set('');
+    this.uploadedImage.set(null);
+
     try {
-      if (this.activeMode() === 'thinking') {
-        const text = await this.aiService.thinkingQuery(temp);
-        this.aiResponse.set(text);
-      } else if (this.activeMode() === 'maps') {
-        const text = await this.aiService.mapsQuery(temp);
-        this.aiResponse.set(text);
-      } else if (this.activeMode() === 'creative') {
-        const text = await this.aiService.visionQuery(temp, this.selectedImage() || undefined);
-        this.aiResponse.set(text);
-      } else if (this.activeMode() === 'concierge') {
-        const text = await this.aiService.conciergeQuery(temp);
-        this.aiResponse.set(text);
-      } else {
-        const res = await this.aiService.oracleQuery(temp);
-        this.aiResponse.set(res.text);
-        this.sources.set(res.sources);
-      }
-    } catch {
-      this.aiResponse.set('Neural link timeout. Repatch signal.');
-    } finally {
-      this.isProcessing.set(false);
+        const response = image
+            ? await this.aiService.multimodalQuery(query || 'What do you see in this image?', image)
+            : await this.aiService.conciergeQuery(query);
+
+        this.addMessage({ text: `Nova: ${response}`, isUser: false });
+        this.awardPoints(image ? 20 : 10);
+    } catch (error) {
+        this.addMessage({ text: 'Nova: I encountered an error. Please try again.', isUser: false });
     }
+
+    if(Math.random() > 0.7) {
+        this.addMessage({ text: 'Nova: Fun fact: The term "bug" was popularized when a real moth got stuck in a computer relay!', isUser: false, isProactive: true });
+    }
+    this.refreshFunZone();
+  }
+  
+  onImageUpload(event: any) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e: any) => {
+        this.uploadedImage.set(e.target.result);
+        this.cdr.detectChanges();
+    };
+    reader.readAsDataURL(file);
+  }
+
+  handleBubbleClick(issue: string) {
+    this.userInput.set(issue);
+    this.sendMessage();
+  }
+  
+  startVoiceRecognition() {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      this.addMessage({ text: 'Nova: Voice recognition is not supported in this browser.', isUser: false, isProactive: true });
+      return;
+    }
+    const recognition = new SpeechRecognition();
+    recognition.onresult = (event: any) => {
+        const transcript = event.results[0][0].transcript;
+        this.userInput.set(transcript);
+        this.sendMessage();
+    };
+    recognition.onerror = () => {
+        this.addMessage({ text: 'Nova: I had trouble hearing that. Please try again.', isUser: false, isProactive: true });
+    };
+    recognition.start();
+  }
+  
+  private speak(text: string) {
+    if ('speechSynthesis' in window) {
+      speechSynthesis.cancel(); // Clear queue
+      const utterance = new SpeechSynthesisUtterance(text.replace('Nova: ', ''));
+      speechSynthesis.speak(utterance);
+    }
+  }
+  
+  private awardPoints(points: number) {
+    const oldPoints = this.novaPoints();
+    const newPoints = oldPoints + points;
+    this.novaPoints.set(newPoints);
+    if (Math.floor(oldPoints / 100) < Math.floor(newPoints / 100)) {
+        this.addMessage({text: 'Nova: Congratulations! You can redeem points for perks in the future.', isUser: false, isProactive: true });
+    }
+    this.saveState();
+  }
+  
+  giveFeedback() {
+    const feedback = prompt('How was your experience with Nova? (1-5)');
+    if (feedback) {
+        this.addMessage({ text: `Nova: Thank you for your feedback of ${feedback}!`, isUser: false });
+        this.awardPoints(5);
+    }
+  }
+  
+  private checkNetworkStatus() {
+    if (!navigator.onLine) {
+        this.addMessage({text: 'Nova: Network connection is offline. Some features may be limited.', isUser: false, isProactive: true});
+    }
+  }
+  
+  private async checkBattery() {
+    if ('getBattery' in navigator) {
+      try {
+        const battery = await (navigator as any).getBattery();
+        if (battery.level < 0.2 && !battery.charging) {
+            this.addMessage({text: 'Nova: Your battery is low. Consider enabling low power mode.', isUser: false, isProactive: true});
+        }
+      } catch(e) { /* Silently fail if permission denied */ }
+    }
+  }
+
+  private refreshFunZone() {
+    const funItems = [
+        'Joke: Why did the AI go to school? To improve its "learning" algorithms!',
+        'Trivia: xAI was founded by Elon Musk.',
+        'Meme: [A funny AI-generated meme appears here]',
+        'Joke: What do you call an AI that sings? A-dell!',
+        'Trivia: The first chatbot, ELIZA, was created in 1966.'
+    ];
+    this.funZoneItems.set(funItems.sort(() => 0.5 - Math.random()).slice(0, 3));
+  }
+  
+  private saveState() {
+    localStorage.setItem('novaPoints', this.novaPoints().toString());
+    localStorage.setItem('chatHistory', JSON.stringify(this.messages()));
+  }
+
+  private loadState() {
+    this.novaPoints.set(parseInt(localStorage.getItem('novaPoints') || '0', 10));
+    const history = localStorage.getItem('chatHistory');
+    if (history) {
+        this.messages.set(JSON.parse(history));
+    }
+  }
+
+  private scrollToBottom(): void {
+    try {
+        if (this.chatMessagesEl) {
+            this.chatMessagesEl.nativeElement.scrollTop = this.chatMessagesEl.nativeElement.scrollHeight;
+        }
+    } catch(err) { /* Fails gracefully if element not ready */ }
   }
 }

@@ -5,28 +5,42 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#050208" />
   <title>In.xS - Premium Social</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="manifest" href="manifest.webmanifest">
+  <!-- Defer non-critical Tailwind engine -->
+  <script defer src="https://cdn.tailwindcss.com"></script>
+  <!-- Async load playback libraries for non-blocking UI -->
+  <script async src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+  <script defer src="https://cdn.jsdelivr.net/particles.js/2.0.0/particles.min.js"></script>
+  <script defer src="https://unpkg.com/@peerjs/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxLV1lvTlZBo=" crossorigin=""></script>
+  <!-- Payment SDKs -->
+  <script src="https://js.stripe.com/v3/" defer></script>
+  <script src="https://www.paypal.com/sdk/js?client-id=test&currency=USD&intent=subscription" defer></script>
+  
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;700&family=Great+Vibes&display=swap" rel="stylesheet">
   <style>
     :root {
-      /* High-Saturated Chromatic Palette */
       --primary: #ff00a2;
       --secondary: #9d00ff;
       --accent: #00fff2;
       --vivid-gold: #ffcc00;
       --vivid-emerald: #00ffa3;
-      
       --glass-blur: 32px;
       --glass-opacity: 0.65;
-      
-      /* New Vivid Theme Base */
       --bg-color: #050208;
       --text-color: #ffffff;
       --border-color: rgba(255, 0, 162, 0.15);
       --glass-bg: rgba(13, 2, 33, var(--glass-opacity));
       --surface-color: rgba(255, 255, 255, 0.08);
+      --app-saturation: 1;
+      --app-brightness: 1;
+      --app-contrast: 1;
+      --app-sepia: 0;
+      --app-grayscale: 0;
+      --app-hue-rotate: 0deg;
     }
     html, body {
       height: 100%;
@@ -42,10 +56,16 @@
       -webkit-tap-highlight-color: transparent;
       overscroll-behavior: none;
       transition: background-color 0.6s cubic-bezier(0.16, 1, 0.3, 1), color 0.6s ease;
+      /* Unified Visual Calibration Filter */
+      filter: saturate(var(--app-saturation)) 
+              brightness(var(--app-brightness)) 
+              contrast(var(--app-contrast)) 
+              sepia(var(--app-sepia))
+              grayscale(var(--app-grayscale))
+              hue-rotate(var(--app-hue-rotate));
     }
     .mono { font-family: 'JetBrains+Mono', monospace; }
-    
-    /* Prism Glass Effect */
+    .cursive { font-family: 'Great Vibes', cursive; }
     .glass {
       background: var(--glass-bg);
       backdrop-filter: blur(var(--glass-blur));
@@ -53,67 +73,31 @@
       border-top: 1px solid rgba(255, 255, 255, 0.1);
       box-shadow: inset 0 0 30px rgba(255, 255, 255, 0.02), 0 10px 40px rgba(0,0,0,0.4);
     }
-
-    .vivid-gradient {
-      background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 50%, var(--accent) 100%);
-    }
-
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
-    .glow-vivid {
-      box-shadow: 0 0 25px var(--primary);
+    @keyframes nav-pulse-active {
+      0%, 100% { filter: drop-shadow(0 0 5px currentColor); transform: scale(1.25); }
+      50% { filter: drop-shadow(0 0 15px currentColor); transform: scale(1.35); }
     }
-    
-    input[type='range'] {
-      -webkit-appearance: none;
-      background: rgba(255, 255, 255, 0.1);
-      height: 6px;
-      border-radius: 10px;
+    .animate-nav-active { animation: nav-pulse-active 2s ease-in-out infinite; }
+    @keyframes icon-glow {
+      0%, 100% { filter: drop-shadow(0 0 2px currentColor); opacity: 0.4; transform: scale(1); }
+      50% { filter: drop-shadow(0 0 5px currentColor); opacity: 0.7; transform: scale(1.05); }
     }
-    input[type='range']::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      height: 20px;
-      width: 20px;
-      border-radius: 50%;
-      background: var(--primary);
-      box-shadow: 0 0 15px var(--primary);
-      cursor: pointer;
-      border: 2px solid white;
-    }
-
-    .scale-in {
-      animation: scale-in 0.6s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    @keyframes scale-in {
-      from { transform: scale(0.92); opacity: 0; }
-      to { transform: scale(1); opacity: 1; }
-    }
-
-    @keyframes nav-float {
-      0%, 100% { transform: translateY(0) scale(1.1); filter: brightness(1); }
-      50% { transform: translateY(-4px) scale(1.15); filter: brightness(1.2); }
-    }
-    .animate-nav-active {
-      animation: nav-float 3s ease-in-out infinite;
-    }
-
-    /* Premium Glow Animations */
-    @keyframes pulse-subtle {
-      0%, 100% { transform: scale(1); opacity: 0.15; }
-      50% { transform: scale(1.6); opacity: 0.35; }
-    }
-    .animate-pulse-subtle {
-      animation: pulse-subtle 4s ease-in-out infinite;
-    }
-
+    .animate-icon-glow { animation: icon-glow 3s ease-in-out infinite; }
     @keyframes ping-slow {
       0% { transform: scale(1); opacity: 0.6; }
-      100% { transform: scale(2.4); opacity: 0; }
+      100% { transform: scale(2.2); opacity: 0; }
     }
-    .animate-ping-slow {
-      animation: ping-slow 2.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+    .animate-ping-slow { animation: ping-slow 2.5s cubic-bezier(0, 0, 0.2, 1) infinite; }
+    @keyframes modalZoom {
+      from { opacity: 0; transform: scale(0.9) translateY(40px); filter: blur(20px); }
+      to { opacity: 1; transform: scale(1) translateY(0); filter: blur(0); }
     }
+    .animate-modal-zoom { animation: modalZoom 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    @keyframes fadeInUp { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } }
+    .animate-fade-in-up { animation: fadeInUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
   </style>
   <script type="importmap">
   {
